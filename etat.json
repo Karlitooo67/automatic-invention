@@ -1,0 +1,103 @@
+{
+ "cours": {},
+ "envoyees": [
+  {
+   "categorie": "Politique et réglementation",
+   "cible": "NVDA",
+   "force": 3,
+   "id": "ef2efa1f24dbafd7",
+   "mots": [
+    "140",
+    "around",
+    "bill",
+    "buying",
+    "chip",
+    "export",
+    "forward",
+    "let",
+    "move",
+    "nvidia",
+    "still",
+    "trump",
+    "why"
+   ],
+   "ts": 1798571884
+  },
+  {
+   "categorie": "Actualité générale",
+   "cible": "theme:crypto",
+   "force": 3,
+   "id": "d4f7f699114abc99",
+   "mots": [
+    "45",
+    "bigger",
+    "bitcoin",
+    "crash",
+    "crypto",
+    "even",
+    "masking",
+    "may",
+    "threat"
+   ],
+   "ts": 1798571884
+  },
+  {
+   "categorie": "Actualité générale",
+   "cible": "theme:guerre",
+   "force": 3,
+   "id": "c10754028a3025c4",
+   "mots": [
+    "comes",
+    "cuba",
+    "havana",
+    "next",
+    "strikes",
+    "what"
+   ],
+   "ts": 1798571884
+  },
+  {
+   "categorie": "Résultats et prévisions",
+   "cible": "NVDA",
+   "force": 2,
+   "id": "fdfc43c02a91f5d6",
+   "mots": [
+    "apple",
+    "balance",
+    "brad",
+    "did",
+    "gerstner",
+    "just",
+    "like",
+    "move",
+    "nvidia",
+    "pays",
+    "per",
+    "recurring",
+    "revenue",
+    "sheet",
+    "shift"
+   ],
+   "ts": 1798571884
+  },
+  {
+   "categorie": "Justice et enquêtes",
+   "cible": "TSLA",
+   "force": 2,
+   "id": "4abbff29d7ac1844",
+   "mots": [
+    "all",
+    "almost",
+    "country",
+    "door",
+    "expands",
+    "handle",
+    "probe",
+    "tesla",
+    "us",
+    "vehicles"
+   ],
+   "ts": 1798571884
+  }
+ ]
+}
