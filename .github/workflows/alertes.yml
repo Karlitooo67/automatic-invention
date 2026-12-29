@@ -2,8 +2,13 @@ name: Alertes actualite
 
 on:
   schedule:
-    - cron: "3-59/10 * * * *"   # toutes les 10 minutes
-  workflow_dispatch:            # bouton "Run workflow" pour tester
+    - cron: "33 * * * *"        # secours, si cron-job.org ne repond plus
+  workflow_dispatch:            # bouton de test, et declenchement par cron-job.org
+    inputs:
+      silencieux:
+        description: "true = pas de message de bilan sur Discord"
+        required: false
+        default: "false"
 
 permissions:
   contents: write               # pour enregistrer etat.json (alertes deja envoyees)
@@ -18,11 +23,13 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}   # toujours la derniere version de etat.json
       - name: Chercher les actualites et alerter
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
-          MANUEL: ${{ github.event_name == 'workflow_dispatch' }}
+          MANUEL: ${{ github.event_name == 'workflow_dispatch' && inputs.silencieux != 'true' }}
         run: python3 alertes.py
       - name: Memoriser les alertes envoyees
         if: always()
