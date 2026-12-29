@@ -176,6 +176,121 @@
     "vehicles"
    ],
    "ts": 1798577612
+  },
+  {
+   "categorie": "Actualité générale",
+   "cible": "theme:guerre",
+   "force": 3,
+   "id": "b33a62c244117999",
+   "mots": [
+    "air",
+    "continue",
+    "cuba",
+    "hands",
+    "off",
+    "protests",
+    "strikes",
+    "us"
+   ],
+   "ts": 1798582849
+  },
+  {
+   "categorie": "Choc sur l'entreprise",
+   "cible": "UNH",
+   "force": 3,
+   "id": "3f2bca9c6beeb5f7",
+   "mots": [
+    "27",
+    "28",
+    "53",
+    "already",
+    "bids",
+    "buy",
+    "late",
+    "partners",
+    "surgery",
+    "too",
+    "unitedhealth"
+   ],
+   "ts": 1798582849
+  },
+  {
+   "categorie": "Choc sur l'entreprise",
+   "cible": "TSLA",
+   "force": 3,
+   "id": "1f69091d7e6d14d0",
+   "mots": [
+    "faces",
+    "fresh",
+    "multimillion",
+    "recall",
+    "risk",
+    "tesla",
+    "vehicle"
+   ],
+   "ts": 1798582849
+  },
+  {
+   "categorie": "Politique et réglementation",
+   "cible": "NVDA",
+   "force": 3,
+   "id": "c24988f57f1b2580",
+   "mots": [
+    "all",
+    "almost",
+    "china",
+    "chips",
+    "downside",
+    "here",
+    "made",
+    "nvidia",
+    "scenario",
+    "taiwan",
+    "trump",
+    "tsmc"
+   ],
+   "ts": 1798582849
+  },
+  {
+   "categorie": "Politique et réglementation",
+   "cible": "TSM",
+   "force": 3,
+   "id": "e7ae8b74ce7ae041",
+   "mots": [
+    "all",
+    "almost",
+    "china",
+    "chips",
+    "downside",
+    "here",
+    "made",
+    "nvidia",
+    "scenario",
+    "taiwan",
+    "trump",
+    "tsmc"
+   ],
+   "ts": 1798582849
+  },
+  {
+   "categorie": "Résultats et prévisions",
+   "cible": "NVDA",
+   "force": 2,
+   "id": "e21977126d71df18",
+   "mots": [
+    "000",
+    "15",
+    "2027",
+    "could",
+    "double",
+    "earnings",
+    "just",
+    "nvidia",
+    "times",
+    "trading",
+    "why"
+   ],
+   "ts": 1798582849
   }
  ]
 }
