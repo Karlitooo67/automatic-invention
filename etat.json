@@ -291,6 +291,56 @@
     "why"
    ],
    "ts": 1798582849
+  },
+  {
+   "categorie": "Actualité de l'entreprise",
+   "cible": "COIN",
+   "force": 2,
+   "id": "3f0c7d34022a6d94",
+   "mots": [
+    "approving",
+    "bets",
+    "cftc",
+    "coinbase",
+    "halting",
+    "judge",
+    "kalshi",
+    "overstepped",
+    "perps",
+    "rules"
+   ],
+   "titre": "CFTC Overstepped in Approving Stock Perps, Judge Rules, Halting Kalshi and Coinbase Bets",
+   "ts": 1798584368
   }
- ]
+ ],
+ "jugees": {
+  "01ed528a55c15c5a": 1798584368,
+  "0c50c14c8a54f4dd": 1798584368,
+  "0f1587d141f12191": 1798584368,
+  "1daa2ca7ad36b1e3": 1798584368,
+  "2067075eb0c16a3d": 1798584368,
+  "20f3257fab3206a5": 1798584368,
+  "27a1e1ee2233ed76": 1798584368,
+  "28d1206dfddc63d7": 1798584368,
+  "3094eb01203fe9c1": 1798584368,
+  "3ca52dcfb6ad1abd": 1798584368,
+  "44d5e4cde7ca02aa": 1798584368,
+  "49b0ab82aee1922d": 1798584368,
+  "5760097b8e8bf325": 1798584368,
+  "5b0bc6601549a3d5": 1798584368,
+  "5caa4a150138a58c": 1798584368,
+  "63087fab0e8ed90f": 1798584368,
+  "8124ebe6aa2c29b6": 1798584368,
+  "831b2204d5229c07": 1798584368,
+  "96860c973cb8c26c": 1798584368,
+  "98e3c2a6566a43ec": 1798584368,
+  "9a5339a6df269767": 1798584368,
+  "abda1522b47ebec7": 1798584368,
+  "c184066f7b3e8cb1": 1798584368,
+  "c5c1f849ea8bd358": 1798584368,
+  "d20c6ecb78007d5a": 1798584368,
+  "da4c0a0cc303aba8": 1798584368,
+  "e09d7bf73bfb5f2d": 1798584368
+ },
+ "pannes_ia": 0
 }
