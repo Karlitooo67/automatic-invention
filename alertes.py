@@ -2,7 +2,8 @@
 
 Aucune bibliotheque a installer. Reglages : config.json.
 Secrets attendus : DISCORD_WEBHOOK (obligatoire), FINNHUB_KEY (actualite par entreprise),
-GEMINI_KEY (tri par IA ; sans elle, tri par mots-cles seulement).
+GEMINI_KEY (tri par IA ; sans elle, tri par mots-cles seulement),
+TWELVE_KEY (historique des cours, pour les supports et resistances).
 """
 import hashlib
 import html
@@ -17,12 +18,15 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 DOSSIER = Path(__file__).resolve().parent
 CONFIG = DOSSIER / "config.json"
 ETAT = DOSSIER / "etat.json"
 FINNHUB = os.environ.get("FINNHUB_URL", "https://finnhub.io/api/v1")
 GEMINI = os.environ.get("GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta/models")
+TWELVE = os.environ.get("TWELVE_URL", "https://api.twelvedata.com")
+MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
 MAX_ARTICLES_IA = 40   # par passage
 AGENT = "AlertesActu/1.0 (usage personnel)"
@@ -252,8 +256,10 @@ Articles (JSON) :
 
 Réponds uniquement par un tableau JSON, un objet par article :
 [{{"n": 0, "note": 0, "titre_fr": "titre traduit en français simple", "raison": "une ou deux phrases simples en français : \
-ce qui se passe et pourquoi cela peut faire bouger le cours, sans conseil d'achat ni de vente", "actions": ["SYMBOLE"]}}]
-Dans "actions", mets seulement les actions suivies vraiment concernées."""
+ce qui se passe et pourquoi cela peut faire bouger le cours, sans conseil d'achat ni de vente", "actions": {{"SYMBOLE": "hausse"}}}}]
+Dans "actions", mets seulement les actions suivies vraiment concernées, avec l'effet probable de la nouvelle sur leur cours : \
+"hausse", "baisse", ou "incertain" si l'effet n'est pas évident, si la nouvelle semble déjà intégrée au cours ou si elle joue \
+dans les deux sens. N'hésite pas à répondre "incertain"."""
 
 
 def texte_ia(valeur, limite):
@@ -326,9 +332,14 @@ def trier_par_ia(cle, candidates, etat, config, maintenant, tester):
         print(f"   IA {v['note']:>4g}/10  {al['article']['titre'][:110]}")
         if v["note"] < config.get("note_minimum", 7):
             continue
-        actions = v.get("actions") if isinstance(v.get("actions"), list) else []
-        concernes = [x for x in dict.fromkeys(map(str, actions)) if x in symboles] or al["concernes"]
-        al = {**al, "concernes": concernes, "force": 3 if v["note"] >= 9 else 2, "note": v["note"],
+        actions = v.get("actions")
+        if isinstance(actions, list):
+            actions = {str(x): "incertain" for x in actions}
+        elif not isinstance(actions, dict):
+            actions = {}
+        effets = {x: e for x, e in actions.items() if x in symboles}
+        concernes = list(effets) or al["concernes"]
+        al = {**al, "concernes": concernes, "effets": effets, "force": 3 if v["note"] >= 9 else 2, "note": v["note"],
               "titre_fr": texte_ia(v.get("titre_fr"), 300), "raison": texte_ia(v.get("raison"), 600)}
         if not al["cible"].startswith("theme:"):
             al["nom"] = ", ".join(f"{symboles[x]['nom']} ({x})" for x in concernes[:3])
@@ -365,11 +376,6 @@ def identifiant(alerte):
     return hashlib.sha256(f"{alerte['cible']}|{a['lien'] or a['titre']}".encode()).hexdigest()[:16]
 
 
-def variation(cours, symbole):
-    c = cours.get(symbole)
-    return f"{symbole} {c['dp']:+.1f} %".replace(".", ",") if c else symbole
-
-
 def champ_isin(symboles, config):
     """Codes a copier dans la recherche de Trade Republic."""
     trouves = [(e["nom"], e["isin"]) for e in config["entreprises"] if e["symbole"] in symboles and e.get("isin")]
@@ -382,13 +388,101 @@ def champ_isin(symboles, config):
     return [{"name": "Code ISIN pour Trade Republic", "value": texte[:1024], "inline": False}]
 
 
-def bloc_actu(alerte, cours, config):
+def calculer_zones(bougies):
+    """Zones de prix ou le cours s'est deja retourne, sur des bougies journalieres (la plus ancienne d'abord)."""
+    amplitudes = [max(b["h"], a["c"]) - min(b["b"], a["c"]) for a, b in zip(bougies, bougies[1:])][-14:]
+    tolerance = 0.5 * sum(amplitudes) / len(amplitudes)
+    pivots = []
+    for i in range(3, len(bougies) - 3):
+        voisins = bougies[i - 3:i] + bougies[i + 1:i + 4]
+        if bougies[i]["h"] > max(v["h"] for v in voisins):
+            pivots.append(bougies[i]["h"])
+        if bougies[i]["b"] < min(v["b"] for v in voisins):
+            pivots.append(bougies[i]["b"])
+    groupes = []
+    for p in sorted(pivots):
+        if groupes and p - sum(groupes[-1]) / len(groupes[-1]) <= tolerance:
+            groupes[-1].append(p)
+        else:
+            groupes.append([p])
+    derniers = bougies[-50:]
+    return {"zones": [[round(sum(g) / len(g), 2), len(g)] for g in groupes if len(g) >= 2],
+            "haut": max(b["h"] for b in bougies), "bas": min(b["b"] for b in bougies),
+            "mm50": round(sum(b["c"] for b in derniers) / len(derniers), 2)}
+
+
+def lire_niveaux(symbole, cle):
+    try:
+        d = json.loads(telecharger(f"{TWELVE}/time_series?symbol={symbole}&interval=1day&outputsize=130",
+                                   {"Authorization": f"apikey {cle}"}))
+    except json.JSONDecodeError:
+        raise ErreurSource("réponse illisible") from None
+    if not isinstance(d, dict) or not d.get("values"):
+        raise ErreurSource(f"code {d.get('code', '?')}" if isinstance(d, dict) else "réponse illisible")
+    jour = f"{datetime.now(ZoneInfo('America/New_York')):%Y-%m-%d}"
+    try:
+        # La bougie du jour n'est pas terminee : on ne s'en sert pas.
+        bougies = sorted(({"d": v["datetime"][:10], "h": float(v["high"]), "b": float(v["low"]), "c": float(v["close"])}
+                          for v in d["values"] if v["datetime"][:10] < jour), key=lambda b: b["d"])
+    except (KeyError, ValueError, TypeError):
+        raise ErreurSource("réponse illisible") from None
+    if len(bougies) < 60:
+        raise ErreurSource("historique trop court")
+    return {"jour": jour, **calculer_zones(bougies)}
+
+
+def nombre(x, signe=False):
+    return (f"{x:+.1f}" if signe else f"{x:.2f}").replace(".", ",")
+
+
+def phrase_niveaux(niveaux, cours):
+    """Resistance au-dessus et support en dessous du cours actuel."""
+    if not niveaux or not cours or not cours.get("c"):
+        return ""
+    prix, veille = cours["c"], cours.get("pc")
+    dessus = [z for z in niveaux["zones"] if z[0] > prix]
+    dessous = [z for z in niveaux["zones"] if z[0] <= prix]
+
+    def decrire(nom, zone, extreme, texte_extreme, vide):
+        if zone:
+            return f"{nom} {nombre(zone[0])} $ ({nombre((zone[0] / prix - 1) * 100, True)} %, {zone[1]} contacts)"
+        if (extreme > prix) == (nom == "Résistance") and extreme != prix:
+            return f"{nom} {nombre(extreme)} $ ({nombre((extreme / prix - 1) * 100, True)} %, {texte_extreme})"
+        return vide
+
+    parties = [decrire("Résistance", min(dessus, default=None), niveaux["haut"], "plus haut de 6 mois", "Au-dessus de son plus haut de 6 mois"),
+               decrire("Support", max(dessous, default=None), niveaux["bas"], "plus bas de 6 mois", "Sous son plus bas de 6 mois")]
+    texte = "\n".join(parties)
+    if veille:
+        franchies = [z[0] for z in niveaux["zones"] if min(prix, veille) < z[0] <= max(prix, veille)]
+        if franchies:
+            texte += (f"\n⚡ Résistance de {nombre(max(franchies))} $ franchie aujourd'hui" if prix > veille
+                      else f"\n⚡ Support de {nombre(min(franchies))} $ cassé aujourd'hui")
+    return texte + f"\nTendance : {'au-dessus' if prix > niveaux['mm50'] else 'en dessous'} de sa moyenne 50 jours"
+
+
+def ligne_action(symbole, alerte, cours, niveaux):
+    c = cours.get(symbole)
+    effet = {"hausse": "📈 plutôt favorable", "baisse": "📉 plutôt défavorable",
+             "incertain": "❔ effet incertain"}.get(str((alerte.get("effets") or {}).get(symbole)))
+    tete = f"**{symbole}**" + (f" {nombre(c['c'])} $, {nombre(c['dp'], True)} % aujourd'hui" if c and c.get("c") else "")
+    detail = phrase_niveaux(niveaux.get(symbole), c)
+    return "\n".join(x for x in (tete + (f" · {effet}" if effet else ""), detail) if x)
+
+
+def champs_actions(symboles, alerte, cours, niveaux):
+    # Discord limite un champ a 1024 caracteres : une action par champ.
+    titre = "Effet probable (avis de l'IA) et graphique" if alerte.get("effets") else "Cours et graphique"
+    return [{"name": titre if i == 0 else "\u200b",
+             "value": ligne_action(s, alerte, cours, niveaux)[:1024], "inline": False} for i, s in enumerate(symboles)]
+
+
+def bloc_actu(alerte, cours, config, niveaux):
     a = alerte["article"]
     champs = []
     if alerte.get("raison"):
         champs.append({"name": f"Pourquoi c'est important ({alerte['note']:g}/10)", "value": alerte["raison"], "inline": False})
-    champs += [{"name": "À surveiller (variation du jour)",
-               "value": " · ".join(variation(cours, s) for s in alerte["concernes"]) or "-", "inline": False}]
+    champs += champs_actions(alerte["concernes"], alerte, cours, niveaux)
     if alerte["extra"]:
         champs.append({"name": "Aussi", "value": alerte["extra"], "inline": False})
     champs += champ_isin(alerte["concernes"], config)
@@ -398,6 +492,77 @@ def bloc_actu(alerte, cours, config):
     if a["lien"].startswith(("http://", "https://")):
         bloc["url"] = a["lien"]
     return bloc
+
+
+def noter_avis(etat, alerte, maintenant):
+    """Enregistre les avis tranches de l'IA (hausse ou baisse) d'une alerte envoyee."""
+    for s, effet in (alerte.get("effets") or {}).items():
+        if effet in ("hausse", "baisse"):
+            etat["avis"].append({"s": s, "sens": effet, "note": alerte["note"], "ts": int(maintenant),
+                                 "titre": alerte.get("titre_fr") or alerte["article"]["titre"][:200]})
+
+
+def suivre_avis(etat, cours, marche, maintenant):
+    """Releve les prix : depart = premier cours cote APRES l'alerte, puis 1 heure et 1 jour plus tard."""
+    for a in etat["avis"]:
+        q = cours.get(a["s"])
+        if not q or not q.get("c") or "j1" in a:
+            continue
+        if "prix" not in a:
+            if q["t"] > a["ts"]:
+                a.update(prix=q["c"], t0=q["t"], marche=(marche or {}).get("c"))
+            continue
+        ecoule = q["t"] - a["t0"]
+        gain = round((q["c"] / a["prix"] - 1) * 100 * (1 if a["sens"] == "hausse" else -1), 2)
+        if "h1" not in a and ecoule >= 3600:
+            a["h1"] = gain if ecoule < 2 * 3600 else None  # Bourse fermee entre-temps : mesure abandonnee
+        if ecoule >= 23.5 * 3600:
+            a["j1"] = gain
+            if a.get("marche") and marche and marche.get("c"):
+                m = (marche["c"] / a["marche"] - 1) * 100 * (1 if a["sens"] == "hausse" else -1)
+                a["j1_marche"] = round(gain - m, 2)
+    # Sans aucun cours pendant 10 jours, l'avis n'est pas mesurable.
+    etat["avis"] = [a for a in etat["avis"] if "j1" in a or maintenant - a["ts"] < 10 * 86400][-2000:]
+
+
+def taux(avis, cle):
+    """(nombre mesures, pourcentage dans le bon sens, gain moyen dans le sens annonce)"""
+    v = [a[cle] for a in avis if a.get(cle) is not None]
+    return (len(v), 100 * sum(x > 0 for x in v) / len(v), sum(v) / len(v)) if v else (0, 0, 0)
+
+
+def ligne_taux(nom, avis, cle):
+    n, pct, moyenne = taux(avis, cle)
+    if not n:
+        return f"{nom} : aucun avis mesuré pour l'instant"
+    return f"{nom} : **{pct:.0f} %** de bons avis ({round(pct * n / 100)} sur {n}), {nombre(moyenne, True)} % en moyenne"
+
+
+def bilan_hebdo(etat, maintenant):
+    tous = etat["avis"]
+    semaine = [a for a in tous if maintenant - a["ts"] < 7 * 86400]
+    champs = [{"name": f"Avis donnés ces 7 derniers jours : {len(semaine)}", "inline": False, "value": "\n".join([
+                  ligne_taux("Après 1 heure", semaine, "h1"), ligne_taux("Après 1 jour", semaine, "j1")])},
+              {"name": f"Depuis le début : {len(tous)} avis", "inline": False, "value": "\n".join([
+                  ligne_taux("Après 1 heure", tous, "h1"), ligne_taux("Après 1 jour", tous, "j1"),
+                  ligne_taux("Après 1 jour, par rapport au marché américain", tous, "j1_marche")])}]
+    fortes = [a for a in tous if a["note"] >= 9]
+    if taux(fortes, "j1")[0]:
+        champs.append({"name": "Seulement les alertes notées 9 ou 10", "value": ligne_taux("Après 1 jour", fortes, "j1"), "inline": False})
+    mesures = sorted((a for a in semaine if a.get("j1") is not None), key=lambda a: a["j1"])
+    if mesures:
+        choix = [("✅ Meilleur", mesures[-1])] + ([("❌ Pire", mesures[0])] if len(mesures) > 1 else [])
+        champs.append({"name": "Cette semaine, après 1 jour", "inline": False, "value": "\n".join(
+            f"{t} : {a['s']}, {a['sens']} annoncée, {nombre(a['j1'], True)} % dans ce sens. {a['titre'][:150]}" for t, a in choix)[:1024]})
+    n, pct, moyenne = taux(tous, "j1")
+    if n < 30:
+        verdict = f"Trop tôt pour conclure : {n} avis mesurés, il en faut au moins 30, et plutôt 100."
+    elif pct <= 55 or moyenne <= 0:
+        verdict = "Pour l'instant, l'IA ne fait pas nettement mieux que le hasard."
+    else:
+        verdict = "Mieux que le hasard pour l'instant. Cela ne garantit rien pour la suite."
+    return {"title": "📊 Bilan de la semaine : l'IA voit-elle juste ?", "color": 0x1A73E8, "fields": champs,
+            "description": f"**{verdict}**\nÀ pile ou face, on aurait environ 50 %. Frais et écart achat-vente non comptés."}
 
 
 def envoyer(webhook, contenu):
@@ -439,6 +604,7 @@ def main():
     webhook = os.environ.get("DISCORD_WEBHOOK", "").strip()
     cle = os.environ.get("FINNHUB_KEY", "").strip()
     cle_ia = os.environ.get("GEMINI_KEY", "").strip()
+    cle_12 = os.environ.get("TWELVE_KEY", "").strip()
     manuel = os.environ.get("MANUEL") == "true"
     if webhook and not webhook.startswith(("https://", "http://127.0.0.1")):
         sys.exit("DISCORD_WEBHOOK n'est pas une adresse web : elle doit commencer par https://discord.com/api/webhooks/")
@@ -456,7 +622,9 @@ def main():
 
     etat["jugees"] = {i: t for i, t in etat.get("jugees", {}).items() if maintenant - t < 86400}
 
-    articles, cours, ok, pannes = [], {}, 0, []
+    etat.setdefault("avis", [])
+
+    articles, cours, ok, pannes, marche = [], {}, 0, [], None
 
     def essayer(nom, action):
         nonlocal ok
@@ -474,6 +642,9 @@ def main():
         jour = datetime.now(timezone.utc)
         periode = f"&from={(jour - timedelta(days=1)):%Y-%m-%d}&to={jour:%Y-%m-%d}"
         articles += articles_finnhub(essayer("Finnhub général", lambda: finnhub("/news?category=general", cle)) or [])
+        if etat["avis"]:
+            q = essayer("Cours du marché", lambda: finnhub("/quote?symbol=SPY", cle))  # fonds qui suit le S&P 500
+            marche = q if isinstance(q, dict) and q.get("c") else None
         for e in config["entreprises"]:
             s = e["symbole"]
             q = essayer(f"Cours {s}", lambda: finnhub(f"/quote?symbol={s}", cle))
@@ -484,6 +655,7 @@ def main():
     else:
         pannes.append("Finnhub (secret FINNHUB_KEY absent)")
 
+    suivre_avis(etat, cours, marche, maintenant)
     print(f"{len(articles)} articles lus, {ok} sources OK, {len(pannes)} en panne.")
     for p in pannes:
         print(" -", p)
@@ -511,7 +683,7 @@ def main():
         trace = {"id": identifiant(al), "cible": al["cible"], "categorie": al["categorie"], "force": al["force"],
                  "ts": int(maintenant), "mots": mots(al["article"]["titre"]), "titre": al["article"]["titre"][:200]}
         provisoires.append(trace)
-        a_envoyer.append((bloc_actu(al, cours, config), lambda t=trace: etat["envoyees"].append(t)))
+        a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv), lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant))))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
@@ -532,26 +704,58 @@ def main():
         texte = f"**{q['dp']:+.1f} % aujourd'hui**, cours {q['c']:.2f} $".replace(".", ",")
         if recents:
             texte += "\n\nDernières actualités, cause non confirmée :\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
-        a_envoyer.append(({"title": f"{'📈' if sens == 'hausse' else '📉'} {noms[s]} ({s}) : forte {sens}",
-                           "description": texte, "color": 0x1A73E8, "fields": champ_isin([s], config)},
+        a_envoyer.append(([s], lambda niv, s=s, sens=sens, texte=texte: {"title": f"{'📈' if sens == 'hausse' else '📉'} {noms[s]} ({s}) : forte {sens}",
+                           "description": texte, "color": 0x1A73E8, "fields": champs_actions([s], {}, cours, niv) + champ_isin([s], config)},
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}})))
+
+    # Supports et resistances, seulement pour les actions des alertes, une fois par jour et par action
+    jour_ny = f"{datetime.now(ZoneInfo('America/New_York')):%Y-%m-%d}"
+    niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny}
+    bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
+    if cle_12:
+        voulus = list(dict.fromkeys(s for symboles, _, _ in a_envoyer for s in symboles))
+        if manuel or premiere_fois:
+            voulus.append(config["entreprises"][0]["symbole"])
+        bilan_niveaux = "Supports et résistances : OK"
+        for s in [s for s in dict.fromkeys(voulus) if manuel or s not in niveaux][:MAX_NIVEAUX]:
+            try:
+                niveaux[s] = lire_niveaux(s, cle_12)
+            except ErreurSource as e:
+                bilan_niveaux = f"⚠️ Supports et résistances indisponibles ({s} : {e})"
+                print(bilan_niveaux)
+                break
+        essai = config["entreprises"][0]["symbole"]
+        if manuel and essai in niveaux and cours.get(essai):
+            bilan_niveaux += f", exemple :\n{ligne_action(essai, {}, cours, niveaux)}"
 
     echec = False
     if premiere_fois or manuel:
         bilan = (f"✅ Les alertes fonctionnent. {len(articles)} articles lus, {len(cours)} cours reçus, "
-                 f"{len(a_envoyer)} alerte(s) à envoyer.\n{bilan_ia}")
+                 f"{len(a_envoyer)} alerte(s) à envoyer.\n{bilan_ia}\n{bilan_niveaux}")
+        if cle_ia:
+            bilan += f"\nAvis de l'IA suivis : {len(etat['avis'])}. " + ligne_taux("Après 1 jour", etat["avis"], "j1")
         if pannes:
             bilan += "\n⚠️ Sources sans réponse : " + ", ".join(pannes)
         echec = not envoyer(webhook, {"content": bilan[:1900]})
 
-    # Lots de 5 blocs ; une alerte n'est memorisee que si Discord l'a acceptee.
-    for i in range(0, len(a_envoyer), 5):
+    # Lots de 2 blocs (Discord limite un message a 6000 caracteres) ; une alerte n'est memorisee que si Discord l'a acceptee.
+    for i in range(0, len(a_envoyer), 2):
         if echec:
             break
-        lot = a_envoyer[i:i + 5]
-        if envoyer(webhook, {"embeds": [bloc for bloc, _ in lot]}):
-            for _, memoriser in lot:
+        lot = a_envoyer[i:i + 2]
+        if envoyer(webhook, {"embeds": [creer(niveaux) for _, creer, _ in lot]}):
+            for _, _, memoriser in lot:
                 memoriser()
+        else:
+            echec = True
+
+    # Bilan du week-end : le samedi a partir de 10 h, ou le dimanche si le samedi a ete manque
+    paris = datetime.fromtimestamp(maintenant, ZoneInfo("Europe/Paris"))
+    semaine = "{}-{}".format(*paris.isocalendar()[:2])
+    if (not echec and cle_ia and etat.get("bilan") != semaine
+            and (paris.weekday() == 6 or paris.weekday() == 5 and paris.hour >= 10)):
+        if envoyer(webhook, {"embeds": [bilan_hebdo(etat, maintenant)]}):
+            etat["bilan"] = semaine
         else:
             echec = True
 
