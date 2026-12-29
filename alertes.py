@@ -250,12 +250,25 @@ def variation(cours, symbole):
     return f"{symbole} {c['dp']:+.1f} %".replace(".", ",") if c else symbole
 
 
-def bloc_actu(alerte, cours):
+def champ_isin(symboles, config):
+    """Codes a copier dans la recherche de Trade Republic."""
+    trouves = [(e["nom"], e["isin"]) for e in config["entreprises"] if e["symbole"] in symboles and e.get("isin")]
+    if not trouves:
+        return []
+    if len(trouves) == 1:
+        texte = f"```\n{trouves[0][1]}\n```"
+    else:
+        texte = "\n".join(f"`{isin}` {nom}" for nom, isin in trouves)
+    return [{"name": "Code ISIN pour Trade Republic", "value": texte[:1024], "inline": False}]
+
+
+def bloc_actu(alerte, cours, config):
     a = alerte["article"]
     champs = [{"name": "À surveiller (variation du jour)",
                "value": " · ".join(variation(cours, s) for s in alerte["concernes"]) or "-", "inline": False}]
     if alerte["extra"]:
         champs.append({"name": "Aussi", "value": alerte["extra"], "inline": False})
+    champs += champ_isin(alerte["concernes"], config)
     bloc = {"title": f"{'🔴' if alerte['force'] == 3 else '🟠'} {alerte['nom']}"[:256],
             "description": f"**{a['titre'][:900]}**\n{alerte['categorie']} · {a['source']} · <t:{int(a['date'])}:R>",
             "color": 0xD93025 if alerte["force"] == 3 else 0xF29900, "fields": champs}
@@ -360,7 +373,7 @@ def main():
         trace = {"id": identifiant(al), "cible": al["cible"], "categorie": al["categorie"], "force": al["force"],
                  "ts": int(maintenant), "mots": mots(al["article"]["titre"])}
         provisoires.append(trace)
-        a_envoyer.append((bloc_actu(al, cours), lambda t=trace: etat["envoyees"].append(t)))
+        a_envoyer.append((bloc_actu(al, cours, config), lambda t=trace: etat["envoyees"].append(t)))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
@@ -382,7 +395,7 @@ def main():
         if recents:
             texte += "\n\nDernières actualités, cause non confirmée :\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
         a_envoyer.append(({"title": f"{'📈' if sens == 'hausse' else '📉'} {noms[s]} ({s}) : forte {sens}",
-                           "description": texte, "color": 0x1A73E8},
+                           "description": texte, "color": 0x1A73E8, "fields": champ_isin([s], config)},
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}})))
 
     echec = False
