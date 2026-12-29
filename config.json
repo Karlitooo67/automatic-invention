@@ -1,0 +1,26 @@
+{
+  "seuil_variation_pct": 5,
+  "age_max_minutes": 180,
+  "pause_entreprise_minutes": 60,
+  "pause_theme_minutes": 180,
+  "entreprises": [
+    {"symbole": "NVDA", "nom": "Nvidia", "alias": ["nvidia"], "themes": ["puces", "douane", "taux"]},
+    {"symbole": "TSM", "nom": "TSMC", "alias": ["tsmc", "taiwan semi"], "themes": ["puces", "douane"]},
+    {"symbole": "ASML", "nom": "ASML", "alias": ["asml"], "themes": ["puces"]},
+    {"symbole": "INTC", "nom": "Intel", "alias": ["intel"], "themes": ["puces"]},
+    {"symbole": "TSLA", "nom": "Tesla", "alias": ["tesla"], "themes": ["douane", "taux"]},
+    {"symbole": "STLA", "nom": "Stellantis", "alias": ["stellantis"], "themes": ["douane"]},
+    {"symbole": "BABA", "nom": "Alibaba", "alias": ["alibaba"], "themes": ["puces", "douane"]},
+    {"symbole": "BA", "nom": "Boeing", "alias": ["boeing"], "themes": ["douane"]},
+    {"symbole": "LMT", "nom": "Lockheed Martin", "alias": ["lockheed"], "themes": ["guerre"]},
+    {"symbole": "PLTR", "nom": "Palantir", "alias": ["palantir"], "themes": ["guerre"]},
+    {"symbole": "XOM", "nom": "ExxonMobil", "alias": ["exxon"], "themes": ["petrole", "guerre"]},
+    {"symbole": "TTE", "nom": "TotalEnergies", "alias": ["totalenergies"], "themes": ["petrole", "guerre"]},
+    {"symbole": "FRO", "nom": "Frontline (pétroliers)", "alias": ["frontline plc", "frontline ltd", "frontline's"], "themes": ["petrole", "guerre"]},
+    {"symbole": "DAL", "nom": "Delta Air Lines", "alias": ["delta air", "delta's", "delta airlines"], "themes": ["petrole", "guerre"]},
+    {"symbole": "JPM", "nom": "JPMorgan", "alias": ["jpmorgan", "jp morgan"], "themes": ["taux"]},
+    {"symbole": "COIN", "nom": "Coinbase", "alias": ["coinbase"], "themes": ["crypto", "taux"]},
+    {"symbole": "UNH", "nom": "UnitedHealth", "alias": ["unitedhealth"], "themes": ["sante"]},
+    {"symbole": "NVO", "nom": "Novo Nordisk", "alias": ["novo nordisk"], "themes": ["sante"]}
+  ]
+}
