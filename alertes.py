@@ -266,13 +266,22 @@ def bloc_actu(alerte, cours):
 
 def envoyer(webhook, contenu):
     corps = json.dumps({**contenu, "allowed_mentions": {"parse": []}}).encode()
+    # wait=true : Discord renvoie le message cree, seule vraie preuve de reception.
+    adresse = webhook.split("?")[0] + "?wait=true"
     for _ in range(4):
-        requete = urllib.request.Request(webhook, data=corps, method="POST",
+        requete = urllib.request.Request(adresse, data=corps, method="POST",
                                          headers={"Content-Type": "application/json", "User-Agent": AGENT})
         try:
-            with urllib.request.urlopen(requete, timeout=20):
-                time.sleep(0.5)
-                return True
+            with urllib.request.urlopen(requete, timeout=20) as reponse:
+                message = json.loads(reponse.read())
+            if not (isinstance(message, dict) and message.get("id") and message.get("channel_id")):
+                raise ValueError
+            print(f"Message reçu par Discord dans le salon numéro {message['channel_id']}.")
+            time.sleep(0.5)
+            return True
+        except ValueError:
+            print("L'adresse répond, mais ce n'est pas un webhook Discord.")
+            return False
         except urllib.error.HTTPError as e:
             if e.code == 429:
                 try:
@@ -294,6 +303,8 @@ def main():
     webhook = os.environ.get("DISCORD_WEBHOOK", "").strip()
     cle = os.environ.get("FINNHUB_KEY", "").strip()
     manuel = os.environ.get("MANUEL") == "true"
+    if webhook and not webhook.startswith(("https://", "http://127.0.0.1")):
+        sys.exit("DISCORD_WEBHOOK n'est pas une adresse web : elle doit commencer par https://discord.com/api/webhooks/")
     if not webhook:
         sys.exit("Il manque le secret DISCORD_WEBHOOK dans les réglages du dépôt GitHub.")
     try:
