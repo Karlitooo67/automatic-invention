@@ -98,6 +98,84 @@
     "vehicles"
    ],
    "ts": 1798571884
+  },
+  {
+   "categorie": "Choc sur l'entreprise",
+   "cible": "COIN",
+   "force": 3,
+   "id": "5c4f49a5b6ceb497",
+   "mots": [
+    "coinbase",
+    "court",
+    "halts",
+    "kalshi",
+    "perp",
+    "single",
+    "trading"
+   ],
+   "ts": 1798577612
+  },
+  {
+   "categorie": "Actualité générale",
+   "cible": "theme:puces",
+   "force": 3,
+   "id": "1a8c3d83eb36ea95",
+   "mots": [
+    "chip",
+    "curbs",
+    "economy",
+    "every",
+    "hit",
+    "nvidia",
+    "opinion",
+    "portfolio",
+    "then",
+    "us",
+    "washington"
+   ],
+   "ts": 1798577612
+  },
+  {
+   "categorie": "Choc sur l'entreprise",
+   "cible": "TSLA",
+   "force": 3,
+   "id": "dc52463812c83cb7",
+   "mots": [
+    "ai",
+    "best",
+    "buy",
+    "combination",
+    "company",
+    "gene",
+    "munster",
+    "opinion",
+    "per",
+    "period",
+    "positioned",
+    "spacex",
+    "tesla",
+    "time",
+    "would"
+   ],
+   "ts": 1798577612
+  },
+  {
+   "categorie": "Justice et enquêtes",
+   "cible": "TSLA",
+   "force": 2,
+   "id": "8f18c8e04cd89676",
+   "mots": [
+    "000",
+    "174",
+    "door",
+    "grows",
+    "handle",
+    "million",
+    "probe",
+    "tesla",
+    "vehicles"
+   ],
+   "ts": 1798577612
   }
  ]
 }
