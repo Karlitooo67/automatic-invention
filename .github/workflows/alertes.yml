@@ -29,6 +29,7 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           MANUEL: ${{ github.event_name == 'workflow_dispatch' && inputs.silencieux != 'true' }}
         run: python3 alertes.py
       - name: Memoriser les alertes envoyees
