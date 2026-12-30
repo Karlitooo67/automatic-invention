@@ -1,58 +1,82 @@
 {
  "avis": [
   {
+   "marche": 736.52,
    "note": 7.0,
+   "prix": 162.07,
    "s": "XOM",
    "sens": "hausse",
+   "t0": 1798641047,
    "titre": "Les Houthis du Yémen revendiquent des attaques contre des sites énergétiques saoudiens et menacent les ports de la mer Rouge",
    "ts": 1798599677
   },
   {
+   "marche": 736.52,
    "note": 7.0,
+   "prix": 85.81,
    "s": "TTE",
    "sens": "hausse",
+   "t0": 1798641081,
    "titre": "Les Houthis du Yémen revendiquent des attaques contre des sites énergétiques saoudiens et menacent les ports de la mer Rouge",
    "ts": 1798599677
   },
   {
+   "marche": 736.52,
    "note": 8.0,
+   "prix": 162.07,
    "s": "XOM",
    "sens": "hausse",
+   "t0": 1798641047,
    "titre": "L'Iran annonce l'explosion de deux nouveaux pétroliers près du détroit d'Ormuz",
    "ts": 1798623643
   },
   {
+   "marche": 736.52,
    "note": 8.0,
+   "prix": 85.81,
    "s": "TTE",
    "sens": "hausse",
+   "t0": 1798641081,
    "titre": "L'Iran annonce l'explosion de deux nouveaux pétroliers près du détroit d'Ormuz",
    "ts": 1798623643
   },
   {
+   "marche": 736.52,
    "note": 8.0,
+   "prix": 54.19,
    "s": "FRO",
    "sens": "hausse",
+   "t0": 1798641084,
    "titre": "L'Iran annonce l'explosion de deux nouveaux pétroliers près du détroit d'Ormuz",
    "ts": 1798623643
   },
   {
+   "marche": 736.52,
    "note": 8.0,
+   "prix": 1382.27,
    "s": "ASML",
    "sens": "hausse",
+   "t0": 1798641061,
    "titre": "SK Hynix va acheter pour 6,9 milliards de dollars de scanners DUV à ASML d'ici 2028",
    "ts": 1798625779
   },
   {
+   "marche": 736.52,
    "note": 8.0,
+   "prix": 98.29,
    "s": "COIN",
    "sens": "baisse",
+   "t0": 1798641106,
    "titre": "Coinbase signale une faille : 87,5 millions de dollars retirés par un attaquant le jour de Noël",
    "ts": 1798633243
   },
   {
+   "marche": 736.52,
    "note": 7.0,
+   "prix": 140.3,
    "s": "NVDA",
    "sens": "hausse",
+   "t0": 1798641061,
    "titre": "SpaceX est le plus grand client unique de Nvidia selon David Faber, un acheteur qui fait osciller les estimations",
    "ts": 1798640446
   }
@@ -1783,7 +1807,9 @@
   {
    "objectif": 9.3,
    "perte": 4.6,
+   "prix": 140.3,
    "s": "NVDA",
+   "t0": 1798641061,
    "titre": "SpaceX est le plus grand client unique de Nvidia selon David Faber, un acheteur qui fait osciller les estimations",
    "ts": 1798640446
   }
