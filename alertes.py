@@ -657,7 +657,7 @@ def chiffrer(texte, cle, inverse=False):
 
 
 def lire_prive(etat, jeton):
-    vide = {"listes": {}, "positions": []}
+    vide = {"listes": {}, "positions": [], "alertes": [], "utilisees": []}
     try:
         prive = json.loads(chiffrer(etat["prive"], jeton, inverse=True)) if etat.get("prive") else vide
         return prive if prive.keys() >= vide.keys() else vide
@@ -666,9 +666,10 @@ def lire_prive(etat, jeton):
         return vide
 
 
-def appel_bot(methode, chemin, jeton):
+def appel_bot(methode, chemin, jeton, corps_json=None):
     for _ in range(6):
-        requete = urllib.request.Request(API_DISCORD + chemin, method=methode, data=b"" if methode == "PUT" else None, headers={
+        requete = urllib.request.Request(API_DISCORD + chemin, method=methode, data=json.dumps(corps_json).encode() if corps_json is not None else b"" if methode == "PUT" else None, headers={
+            **({"Content-Type": "application/json"} if corps_json is not None else {}),
             "Authorization": f"Bot {jeton}", "User-Agent": "DiscordBot (https://github.com, 1.0)"})
         try:
             with urllib.request.urlopen(requete, timeout=20) as reponse:
@@ -691,70 +692,161 @@ def pastille_liste(i):
     return chr(0x1F1E6 + i)  # lettres A, B, C... en emoji
 
 
-def publier_liste(sens, config, adresse, jeton):
+COCHE, SORTIE = "✅", "❌"
+CHIFFRES = [f"{i}\ufe0f\u20e3" for i in range(1, 10)] + ["🔟"]
+DROITS = {"voir les salons": 1 << 10, "ajouter des réactions": 1 << 6, "voir les anciens messages": 1 << 16,
+          "gérer les salons": 1 << 4, "envoyer des messages": 1 << 11, "intégrer des liens": 1 << 14, "joindre des fichiers": 1 << 15}
+
+
+def adresse_salon(salon):
+    return f"{API_DISCORD}/channels/{salon}/messages"
+
+
+def preparer_bot(jeton, adresses):
+    """Verifie ce que le bot peut faire. adresses : {nom du salon: webhook}. Rien n'est publie ici."""
+    moi = appel_bot("GET", "/users/@me", jeton)
+    serveurs = {g["id"]: int(g.get("permissions", 0)) for g in appel_bot("GET", "/users/@me/guilds", jeton)}
+    infos = {"salons": {}, "soucis": [], "invitation":
+             f"https://discord.com/oauth2/authorize?client_id={moi['id']}&scope=bot&permissions={sum(DROITS.values())}"}
+    for nom, adresse in adresses.items():
+        if adresse in infos["salons"]:
+            continue
+        try:
+            w = json.loads(telecharger(adresse.split("?")[0]))
+            salon, serveur = w["channel_id"], w["guild_id"]
+        except (ErreurSource, ValueError, KeyError, TypeError):
+            infos["soucis"].append(f"webhook du salon {nom} illisible")
+            continue
+        if serveur not in serveurs:
+            infos["soucis"].append("le bot n'est pas sur ton serveur")
+            break
+        droits = serveurs[serveur]
+        manquants = [n for n, bit in DROITS.items() if not droits & bit and not droits & 8]  # 8 : administrateur
+        if manquants and not any("droit" in x for x in infos["soucis"]):
+            infos["soucis"].append("il manque au bot le droit de : " + ", ".join(manquants))
+        try:
+            appel_bot("GET", f"/channels/{salon}/messages?limit=1", jeton)
+            infos["salons"][adresse] = {"salon": salon, "serveur": serveur}
+        except ErreurSource as e:
+            infos["soucis"].append(f"le bot ne voit pas le salon {nom} ({e})")
+    return infos
+
+
+def poser(salon, message, emojis, jeton):
+    for emoji in emojis:
+        appel_bot("PUT", f"/channels/{salon}/messages/{message}/reactions/{urllib.parse.quote(emoji)}/@me", jeton)
+        time.sleep(float(os.environ.get("PAUSE_BOT", "0.3")))
+
+
+def lire_reactions(salon, message, jeton):
+    """{emoji: (clique par quelqu'un d'autre que le bot ?, deja pose par le bot ?)}"""
+    m = appel_bot("GET", f"/channels/{salon}/messages/{message}", jeton)
+    return {x["emoji"]["name"].replace("\ufe0f", ""): (x["count"] - bool(x.get("me")) > 0, bool(x.get("me")))
+            for x in m.get("reactions", []) if x["emoji"].get("name")}
+
+
+def publier_liste(sens, config, adresse):
     entreprises = config["entreprises"][:20]  # Discord : 20 reactions differentes par message
-    lignes = "\n".join(f"{pastille_liste(i)}  {e['nom']} ({e['symbole']})" for i, e in enumerate(entreprises))
+    lignes = "\n".join(f"{pastille_liste(i)}  {e['nom']}" for i, e in enumerate(entreprises))
+    achat = sens == "hausse"
     message = envoyer(adresse, {"embeds": [{
-        "title": "👜 Mes actions achetées" if sens == "hausse" else "📉 Mes paris à la baisse (dérivés)",
-        "color": VERT if sens == "hausse" else ROUGE,
-        "description": "Tu viens d'entrer ? Clique sur la lettre sous ce message. Tu es sorti ? Reclique pour décocher.\n\n" + lignes,
-        "footer": {"text": "Lu toutes les 10 minutes environ. Astuce : épingle ce message."}}]})
+        "title": "📌 J'ai acheté sans passer par une alerte" if achat else "📌 J'ai parié à la baisse sans passer par une alerte",
+        "color": VERT if achat else ROUGE,
+        "description": "**Entré grâce à une alerte ?** Clique sur l'emoji sous l'alerte, pas ici.\n"
+                       "**Entré de ta propre initiative ?** Clique ci-dessous sur l'emoji de l'action.\n\n" + lignes,
+        "footer": {"text": "Ce message n'est publié qu'une fois : épingle-le."}}]})
     if not message:
         raise ErreurSource("liste non envoyée")
-    serveur = appel_bot("GET", f"/channels/{message['channel_id']}", jeton).get("guild_id", "@me")
-    return {"salon": message["channel_id"], "id": message["id"], "symboles": [e["symbole"] for e in entreprises],
-            "lien": f"https://discord.com/channels/{serveur}/{message['channel_id']}/{message['id']}"}
+    return {"salon": message["channel_id"], "id": message["id"], "symboles": [e["symbole"] for e in entreprises]}
 
 
-def lire_coches(prive, config, adresses, jeton):
-    """Renvoie {(symbole, sens, id de liste): coche ?}. Cree les listes et leurs lettres si besoin."""
-    coches = {}
-    for sens in SENS:
+def lire_sources(prive, config, adresses, infos, jeton, maintenant):
+    """Tout ce qui peut etre coche : {cle: {s, sens, coche, titre}}. Les cles illisibles sont absentes."""
+    sources, soucis = {}, []
+    for sens, adresse in adresses.items():
+        if adresse not in infos["salons"]:
+            continue
         liste = prive["listes"].get(sens)
-        message = None
-        if liste and liste["symboles"] == [e["symbole"] for e in config["entreprises"][:20]]:
-            try:
-                message = appel_bot("GET", f"/channels/{liste['salon']}/messages/{liste['id']}", jeton)
-            except ErreurSource as e:
-                if str(e) != "code 404":  # 404 : liste supprimee, on la refait
-                    raise
-        if message is None:
-            liste = prive["listes"][sens] = publier_liste(sens, config, adresses[sens], jeton)
-            message = {}
-        reactions = {x["emoji"]["name"]: x for x in message.get("reactions", [])}
-        for i, s in enumerate(liste["symboles"]):
-            x = reactions.get(pastille_liste(i), {})
-            coches[s, sens, liste["id"]] = x.get("count", 0) - bool(x.get("me")) > 0
-            if not x.get("me"):
-                appel_bot("PUT", f"/channels/{liste['salon']}/messages/{liste['id']}/reactions/"
-                          f"{urllib.parse.quote(pastille_liste(i))}/@me", jeton)
-                time.sleep(float(os.environ.get("PAUSE_BOT", "0.3")))
-    return coches
+        try:
+            reactions = {}
+            if liste and liste["symboles"] == [e["symbole"] for e in config["entreprises"][:20]]:
+                try:
+                    reactions = lire_reactions(liste["salon"], liste["id"], jeton)
+                except ErreurSource as e:
+                    if str(e) != "code 404":  # 404 : liste supprimee, on la refait
+                        raise
+                    liste = None
+            else:
+                liste = None
+            if not liste:
+                liste = prive["listes"][sens] = publier_liste(sens, config, adresse)
+            for i, s in enumerate(liste["symboles"]):
+                emoji = pastille_liste(i)
+                sources[f"{liste['id']}|{emoji}"] = {"s": s, "sens": sens, "coche": reactions.get(emoji, (False, 0))[0], "titre": ""}
+            poser(liste["salon"], liste["id"], [pastille_liste(i) for i in range(len(liste["symboles"]))
+                                                if not reactions.get(pastille_liste(i), (0, False))[1]], jeton)
+        except ErreurSource as e:
+            soucis.append(f"liste {sens} : {e}")
+    gardees = []
+    for a in prive["alertes"]:
+        if maintenant - a["ts"] > 3 * 86400:
+            continue
+        try:
+            reactions = lire_reactions(a["salon"], a["id"], jeton)
+        except ErreurSource as e:
+            if str(e) != "code 404":
+                gardees.append(a)
+                prive["illisibles"] = True
+            continue
+        gardees.append(a)
+        for emoji, (s, sens) in a["choix"].items():
+            sources[f"{a['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": a["titre"],
+                                            "coche": reactions.get(emoji.replace("\ufe0f", ""), (False, 0))[0]}
+    prive["alertes"] = gardees[-60:]
+    return sources, soucis
 
 
 def gain_position(x, q):
     return round((q["c"] / x["prix"] - 1) * 100 * (1 if x["sens"] == "hausse" else -1), 2)
 
 
-def suivre_positions(prive, coches, cours, maintenant):
+def suivre_positions(prive, sources, cours, jeton, maintenant):
     """Compare les coches aux positions et renvoie [(position, evenement)]."""
-    evenements = []
-    for (s, sens, liste), coche in coches.items():
-        x = next((p for p in prive["positions"] if p["s"] == s and p["sens"] == sens), None)
-        if coche and not x:
-            x = {"s": s, "sens": sens, "ts": int(maintenant), "liste": liste, "dernier": 0, "vus": []}
+    evenements, illisible = [], prive.pop("illisibles", False)
+    for cle, source in sources.items():
+        if not source["coche"]:
+            x = next((p for p in prive["positions"] if p["source"] == cle), None)
+            if x:
+                evenements.append((x, "fin"))
+            if cle in prive["utilisees"]:
+                prive["utilisees"].remove(cle)
+        elif cle not in prive["utilisees"]:
+            prive["utilisees"].append(cle)
+            s, sens = source["s"], source["sens"]
+            if any(p["s"] == s and p["sens"] == sens for p in prive["positions"] + [x for x, e in evenements if e == "entree"]):
+                continue  # deja suivie
+            x = {"s": s, "sens": sens, "ts": int(maintenant), "source": cle, "titre": source["titre"], "dernier": 0, "vus": []}
             q = cours.get(s)
             if q and q.get("c") and maintenant - q["t"] <= 1800:
                 x.update(prix=q["c"], t0=q["t"])
             evenements.append((x, "entree"))
-        elif coche:
-            x["liste"] = liste
-        elif x and x["liste"] == liste:
-            evenements.append((x, "fin"))
-    finies = [id(x) for x, e in evenements if e == "fin"]
+    if not illisible:
+        valides = {a["id"] for a in prive["alertes"]} | {v["id"] for v in prive["listes"].values()}
+        prive["utilisees"] = [c for c in prive["utilisees"] if c.split("|")[0] in valides]
     for x in prive["positions"]:
+        if any(x is y for y, e in evenements):
+            continue
+        if x.get("carte"):
+            try:
+                if lire_reactions(*x["carte"], jeton).get(SORTIE, (False, 0))[0]:
+                    evenements.append((x, "fin"))
+                    continue
+            except ErreurSource as e:
+                if str(e) == "code 404":  # salon ou carte supprimes : l'utilisateur a termine
+                    evenements.append((x, "fin"))
+                    continue
         q = cours.get(x["s"])
-        if id(x) in finies or not q or not q.get("c"):
+        if not q or not q.get("c"):
             continue
         if "prix" not in x:
             if q["t"] > x["ts"]:
@@ -773,21 +865,28 @@ def suivre_positions(prive, coches, cours, maintenant):
     return evenements
 
 
-def bloc_position(x, evenement, nom, cours, config, niveaux):
+def quand(ts):
+    d = datetime.fromtimestamp(ts, ZoneInfo("Europe/Paris"))
+    jours = "lundi mardi mercredi jeudi vendredi samedi dimanche".split()
+    mois = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
+    return f"{jours[d.weekday()]} {d.day} {mois[d.month - 1]} à {d.hour} h {d.minute:02d}"
+
+
+def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
     s, q = x["s"], cours.get(x["s"])
     if "perte" not in x:
         x["perte"], x["objectif"] = regles_sortie(niveaux.get(s), q, config)
     gain = gain_position(x, q) if "prix" in x and q and q.get("c") else None
     mesure = f"{gain:+.2f} %".replace(".", ",") if gain is not None else ""
-    bornes = f"objectif +{x['objectif']:g} %, seuil de perte -{x['perte']:g} %".replace(".", ",")
-    titres = {"entree": "✅ Position enregistrée", "depart": "🔔 Prix de départ relevé", "fin": "🏁 Suivi terminé",
+    bornes = f"🎯 Objectif +{x['objectif']:g} %   🛑 Seuil de perte -{x['perte']:g} %".replace(".", ",")
+    titres = {"entree": f"✅ Je suis rentré : {nom}", "depart": "🔔 Prix de départ relevé à l'ouverture", "fin": f"🏁 Je suis sorti : {nom}",
               "perte": f"🛑 Seuil de perte atteint : {mesure}", "objectif": f"🎯 Objectif atteint : {mesure}",
               "mouvement": f"{'▲ Ça va dans ton sens' if gain is not None and gain > x['dernier'] else '▼ Ça va contre toi'} : {mesure} depuis ton entrée"}
-    textes = {"entree": f"Règles de suivi : {bornes}." + ("" if gain is not None else
-                        "\nNew York est fermée : le prix de départ sera relevé à l'ouverture."),
-              "depart": f"Règles de suivi : {bornes}.", "fin": "Tu as décoché cette action.",
-              "perte": "La limite fixée à ton entrée est franchie.", "objectif": "L'objectif fixé à ton entrée est franchi.",
-              "mouvement": f"Règles de suivi : {bornes}."}
+    textes = {"entree": f"📅 **{quand(x['ts']).capitalize()}**" + (f"\n📰 Suite à l'alerte : {x['titre']}" if x["titre"] else "")
+                        + f"\n{bornes}" + ("" if gain is not None else "\n🕒 New York est fermée : le prix de départ sera relevé à l'ouverture."),
+              "depart": bornes, "mouvement": bornes,
+              "fin": f"📅 Entré {quand(x['ts'])}\n📅 Sorti {quand(maintenant)}",
+              "perte": "La limite fixée à ton entrée est franchie.", "objectif": "L'objectif fixé à ton entrée est franchi."}
     texte = textes[evenement]
     if x["sens"] == "baisse":
         texte += ("\n⚠️ Les pourcentages sont ceux de l'action, comptés dans le sens de la baisse. "
@@ -797,41 +896,86 @@ def bloc_position(x, evenement, nom, cours, config, niveaux):
         champs = [{"name": "Départ", "value": f"{nombre2(x['prix'])} $", "inline": True},
                   {"name": "Maintenant", "value": f"{nombre2(q['c'])} $", "inline": True},
                   {"name": "Dans ton sens", "value": f"**{mesure}**", "inline": True}]
-    bloc = {"author": {"name": f"TA POSITION · {nom} ({s}) {SENS[x['sens']]}"}, "title": titres[evenement], "description": texte,
+    if evenement == "entree":
+        champs.append({"name": "Tu sors ?", "value": f"Clique sur {SORTIE} sous ce message.", "inline": False})
+    bloc = {"author": {"name": f"{nom} ({s}) {SENS[x['sens']]}"}, "title": titres[evenement], "description": texte,
             "color": BLEU if not gain else VERT if gain > 0 else ROUGE, "fields": champs,
             "footer": {"text": "Prix relevés par le programme, pas ton vrai prix d'achat. Pas un conseil."}}
-    if evenement in ("entree", "depart", "fin"):
+    if evenement in ("depart", "fin"):
         return bloc, None
     return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux), [s], {}, cours, config, niveaux)
 
 
-def memoriser_position(prive, x, evenement, cours):
+def creer_salon(x, nom, infos_suivi, jeton):
+    """Un salon par position, range a cote du salon suivi."""
+    parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
+    nom_salon = ("📈-" if x["sens"] == "hausse" else "📉-") + re.sub(r"[^\w]+", "-", nom.split(" (")[0].lower()).strip("-")
+    return appel_bot("POST", f"/guilds/{infos_suivi['serveur']}/channels", jeton,
+                     {"name": nom_salon, "type": 0, **({"parent_id": parent} if parent else {})})["id"]
+
+
+def envoyer_position(x, bloc, salon_suivi):
+    """Dans le salon de la position, sinon dans le salon suivi."""
+    return (x.get("salon") and envoyer_blocs(adresse_salon(x["salon"]), [bloc])) or envoyer_blocs(salon_suivi, [bloc])
+
+
+def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, salon_suivi, jeton, maintenant):
+    infos_suivi = infos["salons"].get(salon_suivi)
+    if evenement == "entree" and infos_suivi:
+        try:
+            x["salon"] = creer_salon(x, nom, infos_suivi, jeton)
+        except ErreurSource as e:
+            print(f"Salon non créé ({e}) : la position sera suivie dans le salon suivi.")
+    bloc = bloc_position(x, evenement, nom, cours, config, niveaux, maintenant)
+    message = envoyer_position(x, bloc, salon_suivi)
+    if not message:
+        if evenement == "entree":
+            prive["utilisees"].remove(x["source"])  # sera retente au prochain passage
+        return
     if evenement == "entree":
         prive["positions"].append(x)
+        try:
+            poser(message["channel_id"], message["id"], [SORTIE], jeton)
+            x["carte"] = [message["channel_id"], message["id"]]
+        except ErreurSource as e:
+            print(f"Emoji de sortie non posé ({e})")
+        if x.get("salon"):  # une ligne dans le sommaire
+            envoyer(salon_suivi, {"embeds": [{"color": VERT if x["sens"] == "hausse" else ROUGE, "title": f"✅ Rentré : {nom}",
+                                              "description": f"{quand(x['ts']).capitalize()}, {SENS[x['sens']]}\nSuivi complet : <#{x['salon']}>"}]})
     elif evenement == "fin":
         prive["positions"].remove(x)
+        if x.get("salon") and message["channel_id"] == x["salon"]:
+            resultat = next((f["value"] for f in bloc[0]["fields"] if f["name"] == "Dans ton sens"), "non mesuré")
+            envoyer(salon_suivi, {"embeds": [{"color": bloc[0]["color"], "title": f"🏁 Sorti : {nom}",
+                                              "description": f"{quand(maintenant).capitalize()}\nVariation de l'action dans ton sens : {resultat}"}]})
+            try:
+                ancien = appel_bot("GET", f"/channels/{x['salon']}", jeton).get("name", "")
+                appel_bot("PATCH", f"/channels/{x['salon']}", jeton, {"name": "🏁-" + re.sub(r"^\W+", "", ancien)})
+            except ErreurSource as e:
+                print(f"Salon non renommé ({e})")
     if evenement in ("perte", "objectif"):
         x["vus"].append(evenement)
     if "prix" in x and cours.get(x["s"]):
         x["dernier"] = gain_position(x, cours[x["s"]])
 
 
-def ajouter_positions(resultat, symboles, effets, prive):
-    """Sur une alerte : signale les actions detenues et donne le lien des listes a cocher."""
+def signaler_tenues(resultat, symboles, prive):
     bloc, image = resultat
     tenues = [x for x in prive["positions"] if x["s"] in symboles]
     if tenues:
-        bloc["fields"].insert(0, {"name": "👜 Tu as une position", "inline": False,
-                                  "value": "\n".join(f"**{x['s']}** {SENS[x['sens']]}" for x in tenues)})
-    lignes = []
-    if "baisse" in effets:
-        lignes.append("📉 Sur Trade Republic, parier à la baisse passe par un **produit dérivé** : tu peux perdre toute ta mise.")
-    for sens, nom in (("hausse", "Achat"), ("baisse", "Pari à la baisse")):
-        if sens in effets and prive["listes"].get(sens):
-            lignes.append(f"{nom} : [coche l'action dans ta liste]({prive['listes'][sens]['lien']})")
-    if lignes:
-        bloc["fields"].append({"name": "Si tu entres", "value": "\n".join(lignes), "inline": False})
+        bloc["fields"].insert(0, {"name": "👜 Tu as une position", "inline": False, "value": "\n".join(
+            f"**{x['s']}** {SENS[x['sens']]}" + (f" : <#{x['salon']}>" if x.get("salon") else "") for x in tenues)})
     return bloc, image
+
+
+def choix_alerte(options, noms):
+    """options : [(symbole, sens)]. Renvoie ({emoji: option}, champ a afficher)."""
+    options = options[:10]
+    choix = {COCHE: options[0]} if len(options) == 1 else dict(zip(CHIFFRES, options))
+    lignes = [f"{emoji}  {noms[s]}" + (" (dérivé, à la baisse)" if sens == "baisse" else "") for emoji, (s, sens) in choix.items()]
+    if any(sens == "baisse" for _, sens in options):
+        lignes.append("⚠️ Sur Trade Republic, parier à la baisse passe par un **produit dérivé** : tu peux perdre toute ta mise.")
+    return choix, {"name": "👉 Tu es rentré ? Clique sur l'emoji sous ce message", "value": "\n".join(lignes)[:1024], "inline": False}
 
 
 def bloc_contraire(x, alerte, nom, cours, config, niveaux):
@@ -947,16 +1091,20 @@ def envoyer(webhook, contenu, fichiers=()):
         corps = b"\r\n".join(morceaux) + f"\r\n--{limite}--\r\n".encode()
         type_corps = f"multipart/form-data; boundary={limite}"
     # wait=true : Discord renvoie le message cree, seule vraie preuve de reception.
-    adresse = webhook.split("?")[0] + "?wait=true"
+    par_bot = webhook.startswith(API_DISCORD + "/channels/")
+    adresse = webhook if par_bot else webhook.split("?")[0] + "?wait=true"
+    entetes = {"User-Agent": AGENT}
+    if par_bot:
+        entetes = {"User-Agent": "DiscordBot (https://github.com, 1.0)", "Authorization": f"Bot {os.environ['DISCORD_BOT_TOKEN'].strip()}"}
     for _ in range(4):
         requete = urllib.request.Request(adresse, data=corps, method="POST",
-                                         headers={"Content-Type": type_corps, "User-Agent": AGENT})
+                                         headers={"Content-Type": type_corps, **entetes})
         try:
             with urllib.request.urlopen(requete, timeout=60) as reponse:
                 message = json.loads(reponse.read())
             if not (isinstance(message, dict) and message.get("id") and message.get("channel_id")):
                 raise ValueError
-            print(f"Message reçu par Discord dans le salon numéro {message['channel_id']}.")
+            print("Message reçu par Discord.")
             time.sleep(0.5)
             return message
         except ValueError:
@@ -1012,7 +1160,7 @@ def main():
 
     etat.setdefault("avis", [])
     etat.setdefault("suivis", [])
-    prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": []}
+    prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": [], "alertes": [], "utilisees": []}
     prive_avant = json.dumps(prive, sort_keys=True)
 
     articles, cours, ok, pannes, marche = [], {}, 0, [], None
@@ -1068,21 +1216,35 @@ def main():
             bilan_ia = f"⚠️ IA sans réponse ({e})"
     print(bilan_ia)
     # Listes a cocher : lues avant les alertes, pour savoir quelles actions sont detenues
-    bilan_positions, positions = "Absent (secret DISCORD_BOT_TOKEN)", []
+    bilan_positions, positions, contraires, infos = "Absent (secret DISCORD_BOT_TOKEN)", [], [], {"salons": {}}
     if jeton:
+        adresses = {"hausse": webhook, "baisse": salon_vente}
         try:
-            positions = suivre_positions(prive, lire_coches(prive, config, {"hausse": webhook, "baisse": salon_vente}, jeton), cours, maintenant)
-            bilan_positions = "Connecté"
+            infos = preparer_bot(jeton, {**adresses, "suivi": salon_suivi})
+            sources, soucis = lire_sources(prive, config, adresses, infos, jeton, maintenant)
+            positions = suivre_positions(prive, sources, cours, jeton, maintenant)
+            soucis = infos["soucis"] + soucis
+            bilan_positions = "Bot connecté" if not soucis else (
+                "⚠️ " + " ; ".join(soucis) + f"\n👉 [Clique ici pour ajouter le bot avec les bons droits]({infos['invitation']}), "
+                "puis choisis ton serveur.")
         except ErreurSource as e:
-            aide = {"code 401": "jeton du bot invalide", "code 403": "le bot n'a pas accès au salon"}.get(str(e), str(e))
-            bilan_positions = f"⚠️ Listes illisibles ({aide})"
-            print(bilan_positions)
+            bilan_positions = ("⚠️ Jeton du bot invalide : sur le portail Discord, refais « Reset Token », "
+                               "puis remplace le secret DISCORD_BOT_TOKEN." if str(e) == "code 401" else f"⚠️ Bot injoignable ({e})")
+        print("Bot : " + ("OK" if bilan_positions == "Bot connecté" else "souci, voir la carte de test sur Discord"))
 
     def salons(al):
         """Favorable ou incertain : salon principal. Defavorable : salon vente. Les deux : dans chacun."""
         sens = set((al.get("effets") or {}).values())
         choix = ([webhook] if sens != {"baisse"} else []) + ([salon_vente] if "baisse" in sens else [])
         return list(dict.fromkeys(choix))
+
+    def options(al):
+        """Ce qu'on peut cocher sous l'alerte, dans chaque salon."""
+        effets, par_salon = al.get("effets") or {}, {}
+        for s in al["concernes"]:
+            sens = "baisse" if effets.get(s) == "baisse" else "hausse"
+            par_salon.setdefault(salon_vente if sens == "baisse" else webhook, []).append((s, sens))
+        return par_salon
 
     a_envoyer, provisoires = [], list(etat["envoyees"])
     for al in candidates:
@@ -1095,11 +1257,10 @@ def main():
             effet = (al.get("effets") or {}).get(x["s"])
             if effet in SENS and effet != x["sens"] and not any(x is y and e == "fin" for y, e in positions):
                 nom = next(e["nom"] for e in config["entreprises"] if e["symbole"] == x["s"])
-                a_envoyer.append(([x["s"]], lambda niv, x=x, al=al, nom=nom: bloc_contraire(x, al, nom, cours, config, niv),
-                                  lambda: None, [salon_suivi]))
-        a_envoyer.append((al["concernes"], lambda niv, al=al: ajouter_positions(bloc_actu(al, cours, config, niv), al["concernes"],
-                                                                                     set((al.get("effets") or {}).values()), prive), lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant),
-                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant)), salons(al)))
+                contraires.append((x, al, nom))
+        a_envoyer.append((al["concernes"], lambda niv, al=al: signaler_tenues(bloc_actu(al, cours, config, niv), al["concernes"], prive),
+                          lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant),
+                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant)), salons(al), options(al)))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
@@ -1120,14 +1281,12 @@ def main():
         texte = ""
         if recents:
             texte = "**Dernières actualités** (cause non confirmée)\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
-        a_envoyer.append(([s], lambda niv, s=s, texte=texte, sens=sens: ajouter_positions(
-                              bloc_variation(s, noms[s], texte, cours, config, niv), [s], {sens}, prive),
+        a_envoyer.append(([s], lambda niv, s=s, texte=texte: signaler_tenues(
+                              bloc_variation(s, noms[s], texte, cours, config, niv), [s], prive),
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}}),
-                          [webhook if sens == "hausse" else salon_vente]))
+                          [webhook if sens == "hausse" else salon_vente],
+                          {webhook if sens == "hausse" else salon_vente: [(s, sens)]}))
 
-    for x, evenement in positions:
-        a_envoyer.append(([x["s"]], lambda niv, x=x, e=evenement: bloc_position(x, e, noms[x["s"]], cours, config, niv),
-                          lambda x=x, e=evenement: memoriser_position(prive, x, e, cours), [salon_suivi]))
     # Achats fictifs : silencieux, ils ne servent qu'au bilan de la semaine
     for x, gain, raison in sorties(etat, cours, config, maintenant):
         x.update(gain=gain, raison=raison, fin=int(maintenant))
@@ -1137,7 +1296,7 @@ def main():
     niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n and "atr" in n}
     bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
     if cle_12:
-        voulus = list(dict.fromkeys(s for symboles, *_ in a_envoyer for s in symboles))
+        voulus = list(dict.fromkeys([x["s"] for x, _ in positions] + [s for symboles, *_ in a_envoyer for s in symboles]))
         if manuel or premiere_fois:
             voulus.append(config["entreprises"][0]["symbole"])
         bilan_niveaux = "Supports et résistances : OK"
@@ -1164,7 +1323,7 @@ def main():
                        "📈 Hausse : ce salon\n📉 Baisse : " + ("connecté" if vente else "absent (secret DISCORD_WEBHOOK_VENTE)")
                        + "\n👜 Suivi : " + ("connecté" if suivi else "absent (secret DISCORD_WEBHOOK_SUIVI)")})
         champs.append({"name": "👜 Mes actions", "inline": False, "value": bilan_positions + (
-            f", {len(prive['positions'])} position(s) suivie(s)" if bilan_positions == "Connecté" else "")})
+            f", {len(prive['positions'])} position(s) suivie(s)" if bilan_positions == "Bot connecté" else "")})
         if pannes:
             champs.append({"name": "⚠️ Sources sans réponse", "value": ", ".join(pannes)[:1000], "inline": False})
         image = image_actions([essai], {}, cours, config, niveaux) if essai in niveaux else None
@@ -1178,23 +1337,42 @@ def main():
 
         for adresse, titre, texte in (
                 (vente, "📉 Salon baisse connecté", "Ici arriveront les nouvelles défavorables et les fortes baisses."),
-                (suivi, "👜 Salon suivi connecté", "Ici arriveront les nouvelles de tes positions cochées : mouvements, "
-                                                  "objectif, seuil de perte et actualités qui vont contre toi.")):
+                (suivi, "👜 Salon suivi connecté", "Ici tu verras tes entrées et tes sorties. Chaque action cochée aura "
+                                                  "son propre salon.")):
             if adresse and not echec:
                 echec = not envoyer_blocs(adresse, [({"title": titre, "color": VERT, "fields": [], "description": texte}, None)])
 
+    # Positions cochees : leurs echecs ne bloquent jamais les alertes
+    if not echec:
+        for x, evenement in positions:
+            traiter_position(prive, x, evenement, noms[x["s"]], cours, config, niveaux, infos, salon_suivi, jeton, maintenant)
+
     # Un message par alerte ; elle n'est memorisee que si Discord l'a acceptee.
-    for _, creer, memoriser, destinations in a_envoyer:
+    for _, creer, memoriser, destinations, a_cocher in a_envoyer:
         if echec:
             break
-        bloc = creer(niveaux)
+        bloc, image = creer(niveaux)
         for i, adresse in enumerate(destinations):
-            if envoyer_blocs(adresse, [bloc]):
-                if i == 0:
-                    memoriser()
-            else:
+            choix, champs = {}, bloc["fields"]
+            if adresse in infos["salons"] and a_cocher.get(adresse):
+                choix, champ = choix_alerte(a_cocher[adresse], noms)
+                champs = champs + [champ]
+            message = envoyer_blocs(adresse, [({**bloc, "fields": champs}, image)])
+            if not message:
                 echec = True
                 break
+            if i == 0:
+                memoriser()
+            if choix:
+                prive["alertes"].append({"salon": message["channel_id"], "id": message["id"], "ts": int(maintenant),
+                                         "titre": bloc["title"][:150], "choix": choix})
+                try:
+                    poser(message["channel_id"], message["id"], choix, jeton)
+                except ErreurSource as e:
+                    print(f"Emojis non posés ({e})")
+    for x, al, nom in contraires:
+        if not echec and x in prive["positions"]:
+            envoyer_position(x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi)
 
     # Bilan du week-end : le samedi a partir de 10 h, ou le dimanche si le samedi a ete manque
     paris = datetime.fromtimestamp(maintenant, ZoneInfo("Europe/Paris"))
