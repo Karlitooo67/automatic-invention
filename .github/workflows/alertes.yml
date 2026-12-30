@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.ref_name }}   # toujours la derniere version de etat.json
+      - name: Installer l'outil de dessin
+        continue-on-error: true     # sans lui, les alertes partent en texte
+        run: python3 -m pip install -q --break-system-packages matplotlib
       - name: Chercher les actualites et alerter
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
