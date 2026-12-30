@@ -751,10 +751,14 @@ def preparer_bot(jeton, adresses):
         if adresse in infos["salons"]:
             continue
         try:
-            w = json.loads(telecharger(adresse.split("?")[0]))
-            salon, serveur = w["channel_id"], w["guild_id"]
+            if adresse.startswith(API_DISCORD + "/channels/"):  # salon installe par le bot
+                salon = adresse[len(API_DISCORD):].split("/")[2]
+                serveur = appel_bot("GET", f"/channels/{salon}", jeton)["guild_id"]
+            else:
+                w = json.loads(telecharger(adresse.split("?")[0]))
+                salon, serveur = w["channel_id"], w["guild_id"]
         except (ErreurSource, ValueError, KeyError, TypeError):
-            infos["soucis"].append(f"webhook du salon {nom} illisible")
+            infos["soucis"].append(f"salon {nom} introuvable")
             continue
         if serveur not in serveurs:
             infos["soucis"].append("le bot n'est pas sur ton serveur")
@@ -769,6 +773,76 @@ def preparer_bot(jeton, adresses):
         except ErreurSource as e:
             infos["soucis"].append(f"le bot ne voit pas le salon {nom} ({e})")
     return infos
+
+
+ECRIRE = DROITS["envoyer des messages"]
+CATEGORIES = {"hausse": (r"haussier", "📈 MARCHÉ HAUSSIER"), "baisse": (r"d[ée]riv[ée]s|levier", "⚠️ DÉRIVÉS, RISQUE ÉLEVÉ"),
+              "ancien": (r"garde.?un", "👀 GARDE UN ŒIL"), "suivi": (r"mon.?espace", "🔒 MON ESPACE")}
+SALONS_BASE = {"hausse": (r"hausse(?!.*(moyen|long))", "📈-alertes-hausse"), "baisse": (r"baisse", "📉-alertes-baisse"),
+               "suivi": (r"mon.?suivi", "📒-mon-suivi")}
+
+
+def choisir_serveur(prive, serveurs, webhook):
+    """Serveur que le bot gere seul, ou None pour garder les webhooks. serveurs : ceux ou le bot est present."""
+    if prive.get("serveur") in serveurs:
+        return prive["serveur"]
+    ancien = None
+    if webhook:
+        try:
+            ancien = json.loads(telecharger(webhook.split("?")[0]))["guild_id"]
+        except ErreurSource as e:
+            if str(e) not in ("code 404", "code 401"):  # panne passagere : ne rien decider maintenant
+                return None
+        except (ValueError, KeyError, TypeError):
+            pass
+    autres = [g for g in serveurs if g != ancien]  # un autre serveur que celui des webhooks : on y demenage
+    return autres[0] if len(autres) == 1 else None
+
+
+def est_prive(salon, serveur):
+    return any(o["id"] == serveur and int(o.get("deny", 0)) & VOIR for o in salon.get("permission_overwrites", []))
+
+
+def installer_serveur(prive, serveur, bot, jeton):
+    """Cree les categories et salons manquants, et reconnait ceux qui existent. Renvoie {hausse, baisse, suivi: adresse}."""
+    if prive.get("serveur") != serveur:  # demenagement : les numeros de l'ancien serveur ne servent plus
+        prive.clear()
+        prive.update({"listes": {}, "positions": [], "alertes": [], "utilisees": [], "membres": {}, "serveur": serveur, "plan": {}})
+    proprio = appel_bot("GET", f"/guilds/{serveur}", jeton)["owner_id"]
+    existants = {c["id"]: c for c in appel_bot("GET", f"/guilds/{serveur}/channels", jeton)}
+    reserves = {m.get(c) for m in prive["membres"].values() for c in ("suivi", "categorie")}
+    plan = prive["plan"]
+
+    def trouver(genre, motif, prive_requis):
+        return next((i for i, c in existants.items() if c.get("type") == genre and i not in reserves
+                     and re.search(motif, c.get("name", ""), re.I) and (not prive_requis or est_prive(c, serveur))), None)
+
+    def creer(cle, nom, genre, parent=None):
+        if cle.endswith("suivi"):
+            i = salon_prive(nom, genre, parent, proprio, {"bot": bot}, serveur, jeton)
+        else:
+            i = appel_bot("POST", f"/guilds/{serveur}/channels", jeton, {
+                "name": nom, "type": genre, **({"parent_id": parent} if parent else {}), "permission_overwrites": lecture_seule(serveur, bot)})["id"]
+        existants[i] = {"id": i, "type": genre, "name": nom, "parent_id": parent}
+        return i
+
+    for cle, (motif, nom) in CATEGORIES.items():
+        c = f"cat_{cle}"
+        if plan.get(c) not in existants:
+            plan[c] = trouver(4, motif, cle == "suivi") or creer(c, nom, 4)
+    for cle, (motif, nom) in SALONS_BASE.items():
+        if plan.get(cle) not in existants:
+            plan[cle] = trouver(0, motif, cle == "suivi") or creer(cle, nom, 0, plan[f"cat_{cle}"])
+    return adresses_plan(prive)
+
+
+def adresses_plan(prive):
+    return {cle: adresse_salon(prive["plan"][cle]) for cle in SALONS_BASE}
+
+
+def lecture_seule(serveur, bot):
+    """Tout le monde lit et clique sur les emojis ; seuls le bot et les administrateurs ecrivent."""
+    return [{"id": serveur, "type": 0, "deny": str(ECRIRE)}, {"id": bot, "type": 1, "allow": str(VOIR | ECRIRE)}]
 
 
 def poser(salon, message, emojis, jeton):
@@ -1044,16 +1118,18 @@ SALONS_COMMUNS = {
 }
 
 
-def salon_commun(cle, prive, voisin, existants, jeton):
+def salon_commun(cle, prive, voisin, existants, bot, jeton):
     """Salon reconnu par son nom, sinon cree par le bot a cote du salon hausse. Renvoie son adresse."""
     motif, nom, accueil = SALONS_COMMUNS[cle]
     connus = {c["id"]: c for c in existants}
     if prive.get(cle) not in connus:
         prive[cle] = next((c["id"] for c in existants if c.get("type") == 0 and re.search(motif, c.get("name", ""), re.I)), None)
         if not prive[cle]:
-            parent = connus.get(voisin["salon"], {}).get("parent_id")
+            plan = prive.get("plan") or {}
+            parent = plan.get(f"cat_{cle}" if cle == "ancien" else "cat_hausse") or connus.get(voisin["salon"], {}).get("parent_id")
             place = {"position": 0} if cle == "guide" else {"parent_id": parent} if parent else {}
-            prive[cle] = appel_bot("POST", f"/guilds/{voisin['serveur']}/channels", jeton, {"name": nom, "type": 0, **place})["id"]
+            prive[cle] = appel_bot("POST", f"/guilds/{voisin['serveur']}/channels", jeton, {
+                "name": nom, "type": 0, **place, **({"permission_overwrites": lecture_seule(voisin["serveur"], bot)} if plan else {})})["id"]
         envoyer(adresse_salon(prive[cle]), {"embeds": [accueil]})
     return adresse_salon(prive[cle])
 
@@ -1164,7 +1240,7 @@ def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
     gain = gain_position(x, q)
     x["haut"], x["bas"] = max(x.get("haut", 0), gain), min(x.get("bas", 0), gain)
     salon, message = x["carte"]
-    adresse = (adresse_salon(salon) if salon == x.get("salon") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
+    adresse = (adresse_salon(salon) if salon == x.get("salon") or salon_suivi.startswith(API_DISCORD + "/channels/") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
     if envoyer_blocs(adresse, [bloc_position(x, "entree", nom, cours, config, niveaux, maintenant)], "PATCH"):
         x["maj"] = q["t"]
 
@@ -1357,8 +1433,8 @@ def main():
     manuel = os.environ.get("MANUEL") == "true"
     if webhook and not webhook.startswith(("https://", "http://127.0.0.1")):
         sys.exit("DISCORD_WEBHOOK n'est pas une adresse web : elle doit commencer par https://discord.com/api/webhooks/")
-    if not webhook:
-        sys.exit("Il manque le secret DISCORD_WEBHOOK dans les réglages du dépôt GitHub.")
+    if not webhook and not jeton:
+        sys.exit("Il manque le secret DISCORD_BOT_TOKEN (ou DISCORD_WEBHOOK) dans les réglages du dépôt GitHub.")
     try:
         config = json.loads(CONFIG.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
@@ -1375,6 +1451,33 @@ def main():
     etat.setdefault("suivis", [])
     prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": [], "alertes": [], "utilisees": [], "membres": {}}
     prive_avant = json.dumps(prive, sort_keys=True)
+
+    # Installation automatique : le bot cree et gere lui-meme les salons, sans webhook
+    installation, gere_par_bot = False, False
+    if jeton:
+        serveur_avant = prive.get("serveur")
+        try:
+            serveur = choisir_serveur(prive, [g["id"] for g in appel_bot("GET", "/users/@me/guilds", jeton)], webhook)
+            if serveur:
+                plan = installer_serveur(prive, serveur, appel_bot("GET", "/users/@me", jeton)["id"], jeton)
+                installation, gere_par_bot = serveur_avant != serveur, True
+        except ErreurSource as e:
+            print(f"Installation des salons impossible ({e}).")
+            if prive.get("serveur") and len(prive.get("plan", {})) == len(CATEGORIES) + len(SALONS_BASE):
+                plan, gere_par_bot = adresses_plan(prive), True  # panne passagere : ne pas retomber sur l'ancien serveur
+            elif prive.get("serveur"):
+                etat["prive"] = chiffrer(json.dumps(prive), jeton)
+                ETAT.write_text(json.dumps(etat, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+                sys.exit("Le bot n'a pas pu créer tous les salons : vérifie qu'il a le droit de gérer les salons, puis relance."
+                         if str(e) == "code 403" else "Installation incomplète : elle reprendra au prochain passage.")
+        if gere_par_bot:
+            webhook, vente, suivi = plan["hausse"], plan["baisse"], plan["suivi"]
+            salon_vente, salon_suivi = vente, suivi
+            manuel = manuel or installation
+            if installation:
+                etat.pop("solidite", None)
+    if not webhook:
+        sys.exit("Le bot n'est sur aucun serveur, ou sur plusieurs : garde-le sur un seul serveur, puis relance.")
 
     articles, cours, ok, pannes, marche = [], {}, 0, [], None
 
@@ -1447,7 +1550,7 @@ def main():
                 try:
                     existants = appel_bot("GET", f"/guilds/{voisin['serveur']}/channels", jeton)
                     for nom_salon in SALONS_COMMUNS:
-                        communs[nom_salon] = salon_commun(nom_salon, prive, voisin, existants, jeton)
+                        communs[nom_salon] = salon_commun(nom_salon, prive, voisin, existants, infos["bot"], jeton)
                         infos["salons"][communs[nom_salon]] = {"salon": prive[nom_salon], "serveur": voisin["serveur"]}
                     marquer_derives(prive, jeton)
                 except ErreurSource as e:
@@ -1556,7 +1659,7 @@ def main():
             champs.append({"name": "🎯 Réussite de l'IA", "inline": False, "value":
                            f"{len(etat['avis'])} avis suivis\n" + ligne_taux("Après 1 jour", etat["avis"], "j1")})
         champs.append({"name": "📢 Salons", "inline": False, "value":
-                       "📈 Hausse : ce salon\n📉 Baisse : " + ("connecté" if vente else "absent (secret DISCORD_WEBHOOK_VENTE)")
+                       ("📈 Hausse : installé par le bot" if gere_par_bot else "📈 Hausse : ce salon") + "\n📉 Baisse : " + ("connecté" if vente else "absent (secret DISCORD_WEBHOOK_VENTE)")
                        + "\n👜 Suivi : " + ("connecté" if suivi else "absent (secret DISCORD_WEBHOOK_SUIVI)")})
         champs.append({"name": "👜 Mes actions", "inline": False, "value": bilan_positions + (
             f", {len(prive['positions'])} position(s) suivie(s)" if bilan_positions == "Bot connecté" else "")})
@@ -1567,7 +1670,8 @@ def main():
             champs.append({"name": "Exemple de graphique", "value": "Voici ce que contiendront tes alertes :", "inline": False})
         elif essai in niveaux:
             champs.append({"name": "⚠️ Images", "value": "Impossible de dessiner : les alertes partiront en texte.", "inline": False})
-        echec = not envoyer_blocs(webhook, [({
+        # Installe par le bot : le message de test va dans l'espace prive du proprietaire
+        echec = not envoyer_blocs(salon_suivi if gere_par_bot else webhook, [({
             "title": "⚠️ Les alertes fonctionnent, avec un souci" if souci else "✅ Les alertes fonctionnent",
             "color": JAUNE if souci else VERT, "fields": champs}, image)])
 
@@ -1575,7 +1679,7 @@ def main():
                 (vente, "📉 Salon baisse connecté", "Ici arriveront les nouvelles défavorables et les fortes baisses."),
                 (suivi, "👜 Salon suivi connecté", "Ici tu verras tes entrées et tes sorties. Chaque action cochée aura "
                                                   "son propre salon.")):
-            if adresse and not echec:
+            if adresse and not echec and (installation or not gere_par_bot):
                 echec = not envoyer_blocs(adresse, [({"title": titre, "color": VERT, "fields": [], "description": texte}, None)])
 
     # Positions cochees : leurs echecs ne bloquent jamais les alertes
@@ -1645,7 +1749,7 @@ def main():
         ETAT.write_text(json.dumps(etat, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
     print(f"{len(a_envoyer)} alerte(s) préparée(s).")
     if echec:
-        sys.exit("Envoi Discord impossible : vérifie les secrets DISCORD_WEBHOOK, DISCORD_WEBHOOK_VENTE et DISCORD_WEBHOOK_SUIVI.")
+        sys.exit("Envoi Discord impossible : vérifie que le bot voit tes salons et peut y écrire, ou les secrets DISCORD_WEBHOOK.")
     if ok == 0:
         sys.exit("Aucune source n'a répondu.")
 
