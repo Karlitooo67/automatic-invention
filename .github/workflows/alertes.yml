@@ -31,6 +31,9 @@ jobs:
       - name: Chercher les actualites et alerter
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DISCORD_WEBHOOK_VENTE: ${{ secrets.DISCORD_WEBHOOK_VENTE }}
+          DISCORD_WEBHOOK_SUIVI: ${{ secrets.DISCORD_WEBHOOK_SUIVI }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           TWELVE_KEY: ${{ secrets.TWELVE_KEY }}
@@ -47,3 +50,4 @@ jobs:
           git commit -q -m "Mise a jour des alertes envoyees"
           git pull -q --rebase
           git push -q
+
