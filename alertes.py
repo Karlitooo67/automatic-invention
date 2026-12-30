@@ -34,7 +34,8 @@ TWELVE = os.environ.get("TWELVE_URL", "https://api.twelvedata.com")
 API_DISCORD = os.environ.get("DISCORD_API", "https://discord.com/api/v10")
 MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
-VERT, ROUGE, JAUNE, BLEU = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5
+VERT, ROUGE, JAUNE, BLEU, GRIS = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5, 0x80848E
+AGE_ANCIEN = 45        # minutes : au-dela, une nouvelle va dans le salon « info tardive »
 MAX_ARTICLES_IA = 25   # par passage
 AGENT = "AlertesActu/1.0 (usage personnel)"
 PAUSE_API = float(os.environ.get("PAUSE_API", "1.1"))  # reste sous 60 appels/minute
@@ -294,7 +295,8 @@ def demander_ia(cle, lot, envoyees, config):
         actions=", ".join(f"{e['symbole']} ({e['nom']})" for e in config["entreprises"]),
         envoyees="\n".join(f"- {t}" for t in envoyees) or "(aucune)",
         articles=json.dumps([{"n": i, "titre": al["article"]["titre"][:300], "resume": al["article"].get("resume", ""),
-                              "source": al["article"]["source"]} for i, al in enumerate(lot)], ensure_ascii=False))
+                              "source": al["article"]["source"],
+                              "age_minutes": round((time.time() - al["article"].get("date", time.time())) / 60)} for i, al in enumerate(lot)], ensure_ascii=False))
     corps = json.dumps({"contents": [{"role": "user", "parts": [{"text": consigne}]}]}).encode()
     erreurs = []
     for essai, modele in enumerate(MODELES_IA * 2):  # chaque modele a deux chances
@@ -360,7 +362,8 @@ def trier_par_ia(cle, candidates, etat, config, maintenant, tester):
         if v is None:
             continue  # oublie par l'IA : sera rejuge au prochain passage
         jugees[id_article(al["article"])] = int(maintenant)
-        print(f"   IA {v['note']:>4g}/10  {al['article']['titre'][:110]}")
+        age = (maintenant - al["article"]["date"]) / 60
+        print(f"   IA {v['note']:>4g}/10  publié il y a {age:.0f} min  {al['article']['titre'][:110]}")
         if v["note"] < config.get("note_minimum", 7):
             continue
         actions = v.get("actions")
@@ -575,6 +578,11 @@ def bloc_actu(alerte, cours, config, niveaux):
     if "note" in alerte:
         champs.append({"name": "🔥 Importance", "value": jauge(alerte["note"]), "inline": True})
     champs.append({"name": "🕒 Publié", "value": f"<t:{int(a['date'])}:R>", "inline": True})
+    age = (time.time() - a["date"]) / 60
+    if age > AGE_ANCIEN:
+        champs.append({"name": "⏳ Nouvelle déjà ancienne", "inline": False, "value":
+                       f"Elle avait {f'{age // 60:.0f} h {age % 60:02.0f}' if age >= 60 else f'{age:.0f} min'} quand cette alerte est partie : "
+                       "le marché a sans doute déjà réagi."})
     favorables = [s for s in symboles if (effets or {}).get(s) == "hausse"]
     if favorables:
         lignes = []
@@ -585,7 +593,7 @@ def bloc_actu(alerte, cours, config, niveaux):
                        "value": "\n".join(lignes)[:1024], "inline": False})
     bloc = {"author": {"name": f"{'ALERTE MAJEURE' if alerte['force'] == 3 else 'ALERTE'} · {alerte['nom']}"[:256]},
             "title": (alerte.get("titre_fr") or a["titre"])[:256], "fields": champs,
-            "color": couleur_effet(effets) if effets else JAUNE,
+            "color": GRIS if (time.time() - a["date"]) / 60 > AGE_ANCIEN else couleur_effet(effets) if effets else JAUNE,
             "footer": {"text": f"{a['source']} · {alerte['categorie']} · Avis d'une IA, pas un conseil d'achat"[:2000] if effets
                        else f"{a['source']} · {alerte['categorie']}"[:2000]}}
     if a["lien"].startswith(("http://", "https://")):
@@ -937,6 +945,28 @@ def creer_salon(x, nom, infos_suivi, jeton):
                      {"name": nom_salon, "type": 0, **({"parent_id": parent} if parent else {})})["id"]
 
 
+def salon_anciennes(prive, infos_suivi, jeton):
+    """Salon « info tardive » : celui de l'utilisateur s'il existe, sinon cree par le bot. Renvoie son adresse."""
+    if prive.get("ancien"):
+        try:
+            appel_bot("GET", f"/channels/{prive['ancien']}", jeton)
+            return adresse_salon(prive["ancien"])
+        except ErreurSource as e:
+            if str(e) != "code 404":
+                raise
+    existants = appel_bot("GET", f"/guilds/{infos_suivi['serveur']}/channels", jeton)
+    prive["ancien"] = next((c["id"] for c in existants if c.get("type") == 0 and "tardive" in c.get("name", "").lower()), None)
+    if not prive["ancien"]:
+        parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
+        prive["ancien"] = appel_bot("POST", f"/guilds/{infos_suivi['serveur']}/channels", jeton, {
+            "name": "⏳-info-tardive", "type": 0, **({"parent_id": parent} if parent else {})})["id"]
+    envoyer(adresse_salon(prive["ancien"]), {"embeds": [{
+        "title": "⏳ Infos tardives", "color": GRIS, "description":
+        f"Ici arrivent les nouvelles importantes reçues plus de {AGE_ANCIEN} minutes après leur publication. Le marché a sans doute déjà "
+        "réagi : c'est pour information.\n\nAstuce : mets ce salon en sourdine."}]})
+    return adresse_salon(prive["ancien"])
+
+
 def envoyer_position(x, bloc, salon_suivi):
     """Dans le salon de la position, sinon dans le salon suivi."""
     return (x.get("salon") and envoyer_blocs(adresse_salon(x["salon"]), [bloc])) or envoyer_blocs(salon_suivi, [bloc])
@@ -1241,7 +1271,7 @@ def main():
     # Actualites recentes, les plus importantes d'abord
     age_max = config["age_max_minutes"] * 60
     candidates = [al for a in articles if -600 < maintenant - a["date"] < age_max for al in analyser(a, config, bool(cle_ia))]
-    candidates.sort(key=lambda al: (-al["force"], al["article"]["date"]))
+    candidates.sort(key=lambda al: (-al["force"], -al["article"]["date"]))  # les plus fraiches d'abord
     bilan_ia = "Tri par mots-clés seulement (secret GEMINI_KEY absent)"
     if cle_ia:
         try:
@@ -1255,7 +1285,7 @@ def main():
             bilan_ia = f"⚠️ IA sans réponse ({e})"
     print(bilan_ia)
     # Listes a cocher : lues avant les alertes, pour savoir quelles actions sont detenues
-    bilan_positions, positions, contraires, infos = "Absent (secret DISCORD_BOT_TOKEN)", [], [], {"salons": {}}
+    bilan_positions, positions, contraires, infos, ancien = "Absent (secret DISCORD_BOT_TOKEN)", [], [], {"salons": {}}, None
     if jeton:
         adresses = {"hausse": webhook, "baisse": salon_vente}
         try:
@@ -1263,6 +1293,12 @@ def main():
             sources, soucis = lire_sources(prive, config, adresses, infos, jeton, maintenant)
             positions = suivre_positions(prive, sources, cours, jeton, maintenant)
             soucis = infos["soucis"] + soucis
+            if salon_suivi in infos["salons"]:
+                try:
+                    ancien = salon_anciennes(prive, infos["salons"][salon_suivi], jeton)
+                    infos["salons"][ancien] = {"salon": prive["ancien"], "serveur": infos["salons"][salon_suivi]["serveur"]}
+                except ErreurSource as e:
+                    soucis.append(f"salon info tardive inutilisable ({e})")
             bilan_positions = "Bot connecté" if not soucis else (
                 "⚠️ " + " ; ".join(soucis) + f"\n👉 [Clique ici pour ajouter le bot avec les bons droits]({infos['invitation']}), "
                 "puis choisis ton serveur.")
@@ -1273,6 +1309,8 @@ def main():
 
     def salons(al):
         """Favorable ou incertain : salon principal. Defavorable : salon vente. Les deux : dans chacun."""
+        if al["ancienne"] and ancien:
+            return [ancien]
         sens = set((al.get("effets") or {}).values())
         choix = ([webhook] if sens != {"baisse"} else []) + ([salon_vente] if "baisse" in sens else [])
         return list(dict.fromkeys(choix))
@@ -1282,11 +1320,14 @@ def main():
         effets, par_salon = al.get("effets") or {}, {}
         for s in al["concernes"]:
             sens = "baisse" if effets.get(s) == "baisse" else "hausse"
-            par_salon.setdefault(salon_vente if sens == "baisse" else webhook, []).append((s, sens))
+            par_salon.setdefault(ancien if al["ancienne"] and ancien else salon_vente if sens == "baisse" else webhook, []).append((s, sens))
         return par_salon
 
     a_envoyer, provisoires = [], list(etat["envoyees"])
     for al in candidates:
+        al["ancienne"] = (maintenant - al["article"]["date"]) / 60 > AGE_ANCIEN
+        if al["ancienne"] and not ancien and al.get("note", 10) < 8:
+            continue  # sans salon dedie, seules les nouvelles anciennes tres importantes passent
         if deja_vu(al, provisoires, maintenant):
             continue
         trace = {"id": identifiant(al), "cible": al["cible"], "categorie": al["categorie"], "force": al["force"],
@@ -1298,8 +1339,8 @@ def main():
                 nom = next(e["nom"] for e in config["entreprises"] if e["symbole"] == x["s"])
                 contraires.append((x, al, nom))
         a_envoyer.append((al["concernes"], lambda niv, al=al: signaler_tenues(bloc_actu(al, cours, config, niv), al["concernes"], prive),
-                          lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant),
-                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant)), salons(al), options(al)))
+                          lambda t=trace, al=al: (etat["envoyees"].append(t), al["ancienne"] or (noter_avis(etat, al, maintenant),
+                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant))), salons(al), options(al)))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
