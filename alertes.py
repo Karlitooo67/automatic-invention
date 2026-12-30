@@ -520,14 +520,14 @@ def reperes(niveaux, cours):
     return ([("Résistance", min(dessus))] if dessus else []) + ([("Support", max(dessous))] if dessous else [])
 
 
-def image_actions(symboles, alerte, cours, config, niveaux):
+def image_actions(symboles, alerte, cours, config, niveaux, position=None):
     """PNG des actions, ou None : l'alerte part alors en texte."""
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
     try:
         import graphique
         return graphique.dessiner([{
             "symbole": s, "nom": f"{noms[s].split(' (')[0]} ({s})", "nom_court": noms[s].split(" (")[0], "cours": cours.get(s),
-            "niveaux": niveaux.get(s), "effet": (alerte.get("effets") or {}).get(s),
+            "niveaux": niveaux.get(s), "effet": (alerte.get("effets") or {}).get(s), "position": position,
             "reperes": reperes(niveaux[s], cours[s]) if niveaux.get(s) and cours.get(s, {}).get("c") else []} for s in symboles])
     except Exception as e:  # une image ratee ne doit jamais bloquer une alerte
         print(f"Image impossible ({type(e).__name__}: {e})")
@@ -1021,6 +1021,21 @@ def quand(ts):
     return f"{jours[d.weekday()]} {d.day} {mois[d.month - 1]} à {d.hour} h {d.minute:02d}"
 
 
+def prix_sorties(x):
+    """(TP, SL) en dollars, d'apres le prix d'entree et le sens de la position."""
+    sens = 1 if x["sens"] == "hausse" else -1
+    return x["prix"] * (1 + sens * x["objectif"] / 100), x["prix"] * (1 - sens * x["perte"] / 100)
+
+
+def reperes_position(x, q, sortie=False):
+    """Ce qu'il faut dessiner pour une position, ou None tant que le prix de depart est inconnu."""
+    if "prix" not in x or "perte" not in x or not q or not q.get("c"):
+        return None
+    tp, sl = prix_sorties(x)
+    return {"prix": x["prix"], "tp": tp, "sl": sl, "gain": gain_position(x, q), "sens": x["sens"], "sortie": sortie,
+            "jour": f"{datetime.fromtimestamp(x.get('t0', x['ts']), ZoneInfo('America/New_York')):%Y-%m-%d}"}
+
+
 def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
     s, q = x["s"], cours.get(x["s"])
     if "perte" not in x:
@@ -1028,6 +1043,10 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
     gain = gain_position(x, q) if "prix" in x and q and q.get("c") else None
     mesure = f"{gain:+.2f} %".replace(".", ",") if gain is not None else ""
     bornes = f"🎯 Objectif +{x['objectif']:g} %   🛑 Seuil de perte -{x['perte']:g} %".replace(".", ",")
+    if "prix" in x:
+        tp, sl = prix_sorties(x)
+        bornes = (f"🎯 **TP** (objectif) : **{nombre2(tp)} $**, soit +{x['objectif']:g} % dans ton sens\n"
+                  f"🛑 **SL** (seuil de perte) : **{nombre2(sl)} $**, soit -{x['perte']:g} %").replace(".", ",")
     titres = {"entree": f"✅ Je suis rentré : {nom}", "depart": "🔔 Prix de départ relevé à l'ouverture", "fin": f"🏁 Je suis sorti : {nom}",
               "perte": f"🛑 Seuil de perte atteint : {mesure}", "objectif": f"🎯 Objectif atteint : {mesure}",
               "mouvement": f"{'▲ Ça va dans ton sens' if gain is not None and gain > x['dernier'] else '▼ Ça va contre toi'} : {mesure} depuis ton entrée"}
@@ -1059,9 +1078,10 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
                                + (f" · {HORIZONS[x['h']][0]}" if x.get("h", "court") != "court" else "")}, "title": titres[evenement], "description": texte,
             "color": BLEU if not gain else VERT if gain > 0 else ROUGE, "fields": champs,
             "footer": {"text": "Prix relevés par le programme, pas ton vrai prix d'achat. Pas un conseil."}}
+    dessin = reperes_position(x, q, evenement == "fin")
     if evenement in ("depart", "fin"):
-        return bloc, None
-    return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux), [s], {}, cours, config, niveaux)
+        return bloc, image_actions([s], {}, cours, config, niveaux, dessin) if dessin and niveaux.get(s) else None
+    return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux, dessin), [s], {}, cours, config, niveaux)
 
 
 def salon_prive(nom, genre, parent, u, infos, serveur, jeton):
@@ -1294,7 +1314,7 @@ def bloc_contraire(x, alerte, nom, cours, config, niveaux):
     if a["lien"].startswith(("http://", "https://")):
         bloc["url"] = a["lien"]
     detail = {"effets": {s: alerte["effets"][s]}}
-    return finir_bloc(bloc, image_actions([s], detail, cours, config, niveaux), [s], detail, cours, config, niveaux)
+    return finir_bloc(bloc, image_actions([s], detail, cours, config, niveaux, reperes_position(x, q)), [s], detail, cours, config, niveaux)
 
 
 def nombre2(x):
