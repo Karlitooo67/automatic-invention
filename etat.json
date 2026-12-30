@@ -87,6 +87,13 @@
    "t0": 1798641061,
    "titre": "SpaceX est le plus grand client unique de Nvidia selon David Faber, un acheteur qui fait osciller les estimations",
    "ts": 1798640446
+  },
+  {
+   "note": 7.0,
+   "s": "TSLA",
+   "sens": "baisse",
+   "titre": "Tesla fait face à un rappel potentiel de 3,7 millions de véhicules",
+   "ts": 1798647578
   }
  ],
  "cours": {},
@@ -525,6 +532,22 @@
    ],
    "titre": "SpaceX Is “the Largest Single Customer of NVIDIA,” per David Faber. One Buyer Now Swings Nvidia’s Estimates",
    "ts": 1798640446
+  },
+  {
+   "categorie": "Choc sur l'entreprise",
+   "cible": "TSLA",
+   "force": 2,
+   "id": "a6fad0b166297373",
+   "mots": [
+    "faces",
+    "million",
+    "potential",
+    "recall",
+    "tesla",
+    "vehicles"
+   ],
+   "titre": "Tesla Faces Potential Recall of 3.7 Million Vehicles",
+   "ts": 1798647578
   }
  ],
  "jugees": {
@@ -536,9 +559,12 @@
   "0c50c14c8a54f4dd": 1798584368,
   "0f1587d141f12191": 1798584368,
   "0f5304a64a4f950c": 1798630260,
+  "111ef1e7018e6ad0": 1798647578,
   "15df032887885d08": 1798623643,
   "197532db61a81aae": 1798640446,
+  "1ae784970e0751f0": 1798647578,
   "1ae882ba3c334c9a": 1798618843,
+  "1ccb703646019cbc": 1798647578,
   "1d4356559607a4bc": 1798647349,
   "1daa2ca7ad36b1e3": 1798584368,
   "2067075eb0c16a3d": 1798584368,
@@ -553,12 +579,15 @@
   "2d45e7059b43419c": 1798588878,
   "307c16fb7a8e9584": 1798640446,
   "3094eb01203fe9c1": 1798584368,
+  "34678e79d5d3c591": 1798647578,
   "34f07042cedd11e5": 1798625779,
   "3b009bce926ef42c": 1798596065,
   "3ca52dcfb6ad1abd": 1798584368,
+  "3edfb1355a05c366": 1798647578,
   "44bc06bfced1a499": 1798647349,
   "44d5e4cde7ca02aa": 1798584368,
   "472d669478edbdbb": 1798640446,
+  "47da41e37a95eaa1": 1798647578,
   "49b0ab82aee1922d": 1798584368,
   "4ad9c9a2eba990a9": 1798647349,
   "4c6beda9b3c1ff86": 1798640446,
@@ -567,24 +596,31 @@
   "50209c78652898e9": 1798609244,
   "5193f7c8e8faef39": 1798640446,
   "5760097b8e8bf325": 1798584368,
+  "578765dc3f31c8c4": 1798647578,
   "57de100fcde1e256": 1798633243,
   "5b0bc6601549a3d5": 1798584368,
   "5caa4a150138a58c": 1798584368,
+  "5f81732e04f14671": 1798647578,
   "5fad83d0b3742066": 1798647349,
   "603007a389765631": 1798590043,
   "6122284fc6cb89f6": 1798611585,
   "63087fab0e8ed90f": 1798584368,
   "647e91d598948d86": 1798590043,
   "67400379fe7cc960": 1798640446,
+  "67bd49f91a83b528": 1798647578,
   "68e419d684ed5af3": 1798640446,
   "6a07c9e9e52bfbfc": 1798647349,
   "6b6f6d22e6add514": 1798600245,
+  "76392c2165a56dab": 1798647578,
   "77d19bec3c5fa68b": 1798640446,
   "787f77fb1db2f1ef": 1798647349,
+  "7a0da7090a7a3459": 1798647578,
   "7afa77b38330d16d": 1798633243,
   "7be5f992d224c69f": 1798640446,
   "7cb969bcc547d16e": 1798611048,
   "7dd46641d76832ac": 1798626041,
+  "7eb00271bad186c6": 1798647578,
+  "803af16def18076d": 1798647578,
   "8124ebe6aa2c29b6": 1798584368,
   "831b2204d5229c07": 1798584368,
   "83639b79f0924a30": 1798634442,
@@ -619,7 +655,10 @@
   "c50307353e224f83": 1798629041,
   "c5c1f849ea8bd358": 1798584368,
   "c8f4453dd6a21f1a": 1798607445,
+  "c9e3351bebc6a2e5": 1798647578,
+  "d0cdddd8ff2d3892": 1798647578,
   "d20c6ecb78007d5a": 1798584368,
+  "d2977f4d2d535ec8": 1798647578,
   "d300db93ba5592a2": 1798590043,
   "d301e98e9721a622": 1798604440,
   "da4c0a0cc303aba8": 1798584368,
@@ -629,10 +668,13 @@
   "e09d7bf73bfb5f2d": 1798584368,
   "e56dc6b76fb4e66e": 1798602054,
   "eab887089cf3a015": 1798627845,
+  "eb1d9ee92bffad57": 1798647578,
   "eb5e41059f7e46b7": 1798618843,
   "eb681b525e980264": 1798640446,
   "f01fafc201eaac49": 1798640446,
+  "f131dd96cc80ff11": 1798647578,
   "f1995816961b15ab": 1798640446,
+  "f4d1bd416e6717cf": 1798647578,
   "f6be10398150998a": 1798633243,
   "f859baad0a39cedc": 1798633243,
   "f8cf5fa841cd201f": 1798634442,
@@ -1818,6 +1860,393 @@
     ]
    ]
   },
+  "TSLA": {
+   "atr": 13.7229,
+   "bas": 297.38,
+   "courbe": [
+    [
+     "2026-08-21",
+     362.85999
+    ],
+    [
+     "2026-08-24",
+     348.95001
+    ],
+    [
+     "2026-08-25",
+     350.25
+    ],
+    [
+     "2026-08-26",
+     345.82001
+    ],
+    [
+     "2026-08-27",
+     354.81
+    ],
+    [
+     "2026-08-28",
+     348.75
+    ],
+    [
+     "2026-08-31",
+     367.95001
+    ],
+    [
+     "2026-09-01",
+     356.089996
+    ],
+    [
+     "2026-09-02",
+     357.01001
+    ],
+    [
+     "2026-09-03",
+     376.37
+    ],
+    [
+     "2026-09-04",
+     354.079987
+    ],
+    [
+     "2026-09-08",
+     368.16
+    ],
+    [
+     "2026-09-09",
+     367.81
+    ],
+    [
+     "2026-09-10",
+     363.56
+    ],
+    [
+     "2026-09-11",
+     365.44
+    ],
+    [
+     "2026-09-14",
+     358.97
+    ],
+    [
+     "2026-09-15",
+     356.57999
+    ],
+    [
+     "2026-09-16",
+     358.079987
+    ],
+    [
+     "2026-09-17",
+     366.20001
+    ],
+    [
+     "2026-09-18",
+     364.26999
+    ],
+    [
+     "2026-09-21",
+     375.29999
+    ],
+    [
+     "2026-09-22",
+     378.89999
+    ],
+    [
+     "2026-09-23",
+     380.12
+    ],
+    [
+     "2026-09-24",
+     377.94
+    ],
+    [
+     "2026-09-25",
+     372.10999
+    ],
+    [
+     "2026-09-28",
+     357.45001
+    ],
+    [
+     "2026-09-29",
+     352.84
+    ],
+    [
+     "2026-09-30",
+     354.81
+    ],
+    [
+     "2026-10-01",
+     354.10999
+    ],
+    [
+     "2026-10-02",
+     370.59
+    ],
+    [
+     "2026-10-05",
+     378.73001
+    ],
+    [
+     "2026-10-06",
+     380.67999
+    ],
+    [
+     "2026-10-07",
+     377.81
+    ],
+    [
+     "2026-10-08",
+     375.0
+    ],
+    [
+     "2026-10-09",
+     382.70001
+    ],
+    [
+     "2026-10-12",
+     378.029999
+    ],
+    [
+     "2026-10-13",
+     375.23001
+    ],
+    [
+     "2026-10-14",
+     367.16
+    ],
+    [
+     "2026-10-15",
+     362.44
+    ],
+    [
+     "2026-10-16",
+     354.72
+    ],
+    [
+     "2026-10-19",
+     368.059998
+    ],
+    [
+     "2026-10-20",
+     373.70999
+    ],
+    [
+     "2026-10-21",
+     386.47
+    ],
+    [
+     "2026-10-22",
+     374.57999
+    ],
+    [
+     "2026-10-23",
+     372.22
+    ],
+    [
+     "2026-10-26",
+     391.62
+    ],
+    [
+     "2026-10-27",
+     407.45999
+    ],
+    [
+     "2026-10-28",
+     404.22
+    ],
+    [
+     "2026-10-29",
+     403.29999
+    ],
+    [
+     "2026-10-30",
+     399.81
+    ],
+    [
+     "2026-11-02",
+     403.82001
+    ],
+    [
+     "2026-11-03",
+     398.5
+    ],
+    [
+     "2026-11-04",
+     385.19
+    ],
+    [
+     "2026-11-05",
+     343.69
+    ],
+    [
+     "2026-11-06",
+     358.22
+    ],
+    [
+     "2026-11-09",
+     378.049988
+    ],
+    [
+     "2026-11-10",
+     379.78
+    ],
+    [
+     "2026-11-11",
+     390.84
+    ],
+    [
+     "2026-11-12",
+     397.45001
+    ],
+    [
+     "2026-11-13",
+     390.22
+    ],
+    [
+     "2026-11-16",
+     379.73999
+    ],
+    [
+     "2026-11-17",
+     380.10999
+    ],
+    [
+     "2026-11-18",
+     383.72
+    ],
+    [
+     "2026-11-19",
+     374.41
+    ],
+    [
+     "2026-11-20",
+     345.82001
+    ],
+    [
+     "2026-11-23",
+     385.45999
+    ],
+    [
+     "2026-11-24",
+     384.67999
+    ],
+    [
+     "2026-11-25",
+     380.14001
+    ],
+    [
+     "2026-11-27",
+     400.0
+    ],
+    [
+     "2026-11-30",
+     413.73001
+    ],
+    [
+     "2026-12-01",
+     424.45999
+    ],
+    [
+     "2026-12-02",
+     424.59
+    ],
+    [
+     "2026-12-03",
+     424.76001
+    ],
+    [
+     "2026-12-04",
+     410.64999
+    ],
+    [
+     "2026-12-07",
+     368.12
+    ],
+    [
+     "2026-12-08",
+     364.70001
+    ],
+    [
+     "2026-12-09",
+     349.019989
+    ],
+    [
+     "2026-12-10",
+     347.87
+    ],
+    [
+     "2026-12-11",
+     349.17001
+    ],
+    [
+     "2026-12-14",
+     362.57001
+    ],
+    [
+     "2026-12-15",
+     366.17999
+    ],
+    [
+     "2026-12-16",
+     363.56
+    ],
+    [
+     "2026-12-17",
+     376.029999
+    ],
+    [
+     "2026-12-18",
+     393.32999
+    ],
+    [
+     "2026-12-21",
+     391.54001
+    ],
+    [
+     "2026-12-22",
+     392.16
+    ],
+    [
+     "2026-12-23",
+     394.019989
+    ],
+    [
+     "2026-12-24",
+     393.51999
+    ],
+    [
+     "2026-12-28",
+     385.82999
+    ],
+    [
+     "2026-12-29",
+     384.23999
+    ]
+   ],
+   "haut": 432.85999,
+   "jour": "2026-12-30",
+   "mm50": 384.03,
+   "zones": [
+    [
+     343.97,
+     6
+    ],
+    [
+     386.48,
+     3
+    ],
+    [
+     405.3,
+     2
+    ],
+    [
+     431.68,
+     2
+    ]
+   ]
+  },
   "TTE": {
    "atr": 1.5307,
    "bas": 74.78,
@@ -2602,7 +3031,7 @@
   }
  },
  "pannes_ia": 0,
- "prive": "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",
+ "prive": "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",
  "suivis": [
   {
    "objectif": 9.3,
