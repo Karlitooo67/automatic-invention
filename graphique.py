@@ -42,6 +42,13 @@ def dessiner(actions):
     return liste(actions[:6], plt)
 
 
+def legende(actions):
+    m = next((a["cours"]["moment"] for a in actions if a["cours"].get("moment")), "")
+    if "clôture" in m:
+        return f"Bourse de New York fermée : cours {m}"
+    return "Cours de New York, variation du jour"
+
+
 def carte(a, plt):
     prix, dp, courbe = a["cours"]["c"], a["cours"]["dp"], a["niveaux"]["courbe"]
     fig = plt.figure(figsize=(10, 6.4), dpi=100, facecolor=FOND)
@@ -50,12 +57,13 @@ def carte(a, plt):
     t = fig.text(0.04, 0.815, f"{nb(prix)} $", color=ENCRE, fontsize=36, weight="bold", va="center")
     largeur = t.get_window_extent(fig.canvas.get_renderer()).x1 / 1000
     pastille(fig, largeur + 0.04, 0.815, texte, couleur, 20, "left")
+    fig.text(0.04, 0.735, legende([a]), color=GRIS, fontsize=15, va="center")
     if a.get("effet") in EFFETS:
         c, mot = EFFETS[a["effet"]]
         fig.text(0.955, 0.93, "Effet probable (avis de l'IA)", color=GRIS, fontsize=15, ha="right", va="center")
         pastille(fig, 0.945, 0.83, mot, c, 20)
 
-    ax = fig.add_axes([0.04, 0.09, 0.66, 0.62], facecolor=FOND)
+    ax = fig.add_axes([0.04, 0.09, 0.66, 0.58], facecolor=FOND)
     y = [v for _, v in courbe] + [prix]
     x = range(len(y))
     ax.plot(x, y, color=BLEU, lw=3, solid_capstyle="round", solid_joinstyle="round", zorder=3)
@@ -100,11 +108,12 @@ def carte(a, plt):
 
 def liste(actions, plt):
     n = len(actions)
-    fig = plt.figure(figsize=(10, 1.45 * n + 0.2), dpi=100, facecolor=FOND)
-    total = 1.45 * n + 0.2
+    total = 1.45 * n + 0.65
+    fig = plt.figure(figsize=(10, total), dpi=100, facecolor=FOND)
+    fig.text(0.02, 1 - 0.32 / total, legende(actions), color=GRIS, fontsize=16, va="center")
     for i, a in enumerate(actions):
         c = a["cours"]
-        milieu = (total - 0.1 - 1.45 * (i + 0.5)) / total
+        milieu = (total - 0.55 - 1.45 * (i + 0.5)) / total
         fond = fig.add_axes([0.015, milieu - 0.64 / total, 0.97, 1.28 / total], facecolor=CARTE)
         fond.set(xticks=[], yticks=[])
         couleur, mot = EFFETS.get(a.get("effet"), (GRILLE, None))

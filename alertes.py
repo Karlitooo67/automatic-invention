@@ -258,6 +258,7 @@ Articles (JSON) :
 Réponds uniquement par un tableau JSON, un objet par article :
 [{{"n": 0, "note": 0, "titre_fr": "titre traduit en français simple", "raison": "une ou deux phrases simples en français : \
 ce qui se passe et pourquoi cela peut faire bouger le cours, sans conseil d'achat ni de vente", "actions": {{"SYMBOLE": "hausse"}}}}]
+Le champ "raison" est obligatoire pour toute note de 6 ou plus.
 Dans "actions", mets seulement les actions suivies vraiment concernées, avec l'effet probable de la nouvelle sur leur cours : \
 "hausse", "baisse", ou "incertain" si l'effet n'est pas évident, si la nouvelle semble déjà intégrée au cours ou si elle joue \
 dans les deux sens. N'hésite pas à répondre "incertain"."""
@@ -323,6 +324,14 @@ def trier_par_ia(cle, candidates, etat, config, maintenant, tester):
             demander_ia(cle, [essai], [], config)
         return [], "IA : OK, aucun nouvel article à juger"
     verdicts = demander_ia(cle, lot, [v["titre"] for v in etat["envoyees"] if v.get("titre")][-30:], config)
+    # L'IA oublie parfois l'explication : on la redemande une fois, seulement pour les articles gardes.
+    muets = [n for n, v in verdicts.items() if v["note"] >= config.get("note_minimum", 7) and not texte_ia(v.get("raison"), 600)]
+    if muets:
+        try:
+            for k, v in demander_ia(cle, [lot[n] for n in muets], [], config).items():
+                verdicts[muets[k]]["raison"] = v.get("raison")
+        except ErreurSource as e:
+            print(f"Explication non obtenue ({e})")
     symboles = {e["symbole"]: e for e in config["entreprises"]}
     gardees = []
     for n, al in enumerate(lot):
@@ -341,7 +350,7 @@ def trier_par_ia(cle, candidates, etat, config, maintenant, tester):
         effets = {x: e for x, e in actions.items() if x in symboles}
         concernes = list(effets) or al["concernes"]
         al = {**al, "concernes": concernes, "effets": effets, "force": 3 if v["note"] >= 9 else 2, "note": v["note"],
-              "titre_fr": texte_ia(v.get("titre_fr"), 300), "raison": texte_ia(v.get("raison"), 600)}
+              "titre_fr": texte_ia(v.get("titre_fr"), 300), "raison": texte_ia(v.get("raison"), 600) or "L'IA n'a pas donné d'explication : ouvre l'article pour vérifier."}
         if not al["cible"].startswith("theme:"):
             al["nom"] = ", ".join(f"{symboles[x]['nom']} ({x})" for x in concernes[:3])
         gardees.append(al)
@@ -462,6 +471,15 @@ def phrase_niveaux(niveaux, cours):
     return texte + f"\nTendance : {'au-dessus' if prix > niveaux['mm50'] else 'en dessous'} de sa moyenne 50 jours"
 
 
+def moment(q, maintenant):
+    """'aujourd'hui' si la Bourse de New York cote, sinon la date du dernier cours."""
+    if maintenant - q["t"] <= 1800:
+        return "aujourd'hui"
+    mois = "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.".split()
+    d = datetime.fromtimestamp(q["t"], ZoneInfo("America/New_York"))
+    return f"à la clôture du {d.day} {mois[d.month - 1]}"
+
+
 def reperes(niveaux, cours):
     """Resistance et support les plus proches, pour le dessin."""
     prix = cours["c"]
@@ -498,7 +516,7 @@ def ligne_action(symbole, alerte, cours, niveaux):
     c = cours.get(symbole)
     effet = {"hausse": "📈 plutôt favorable", "baisse": "📉 plutôt défavorable",
              "incertain": "❔ effet incertain"}.get(str((alerte.get("effets") or {}).get(symbole)))
-    tete = f"**{symbole}**" + (f" {nombre(c['c'])} $, {nombre(c['dp'], True)} % aujourd'hui" if c and c.get("c") else "")
+    tete = f"**{symbole}**" + (f" {nombre(c['c'])} $, {nombre(c['dp'], True)} % {c.get('moment', '')}" if c and c.get("c") else "")
     detail = phrase_niveaux(niveaux.get(symbole), c)
     return "\n".join(x for x in (tete + (f" · {effet}" if effet else ""), detail) if x)
 
@@ -730,7 +748,7 @@ def main():
             s = e["symbole"]
             q = essayer(f"Cours {s}", lambda: finnhub(f"/quote?symbol={s}", cle))
             if isinstance(q, dict) and isinstance(q.get("dp"), (int, float)) and q.get("t"):
-                cours[s] = q
+                cours[s] = {**q, "moment": moment(q, maintenant)}
             articles += articles_finnhub(
                 essayer(f"Actu {s}", lambda: finnhub(f"/company-news?symbol={s}{periode}", cle)) or [], s)
     else:
