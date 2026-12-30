@@ -35,7 +35,7 @@ API_DISCORD = os.environ.get("DISCORD_API", "https://discord.com/api/v10")
 MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
 VERT, ROUGE, JAUNE, BLEU = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5
-MAX_ARTICLES_IA = 40   # par passage
+MAX_ARTICLES_IA = 25   # par passage
 AGENT = "AlertesActu/1.0 (usage personnel)"
 PAUSE_API = float(os.environ.get("PAUSE_API", "1.1"))  # reste sous 60 appels/minute
 
@@ -275,6 +275,19 @@ def texte_ia(valeur, limite):
     return re.sub(r"https?://\S+|[\[\]`*_|<>]", "", str(valeur or "")).strip()[:limite]
 
 
+def extraire_objets(texte):
+    """Lit chaque objet JSON separement : un objet mal ecrit par l'IA ne fait pas perdre les autres."""
+    lecteur, objets, i = json.JSONDecoder(strict=False), [], texte.find("{")
+    while i != -1:
+        try:
+            objet, fin = lecteur.raw_decode(texte, i)
+            objets.append(objet)
+        except ValueError:
+            fin = i + 1
+        i = texte.find("{", fin)
+    return [o for o in objets if isinstance(o, dict) and "n" in o and "note" in o]
+
+
 def demander_ia(cle, lot, envoyees, config):
     """Renvoie {numero: verdict}. Leve ErreurSource si aucun modele ne repond correctement."""
     consigne = CONSIGNE.format(
@@ -284,7 +297,9 @@ def demander_ia(cle, lot, envoyees, config):
                               "source": al["article"]["source"]} for i, al in enumerate(lot)], ensure_ascii=False))
     corps = json.dumps({"contents": [{"role": "user", "parts": [{"text": consigne}]}]}).encode()
     erreurs = []
-    for modele in MODELES_IA:
+    for essai, modele in enumerate(MODELES_IA * 2):  # chaque modele a deux chances
+        if essai >= len(MODELES_IA):
+            time.sleep(float(os.environ.get("PAUSE_IA", "8")))
         requete = urllib.request.Request(f"{GEMINI}/{modele}:generateContent", data=corps, method="POST", headers={
             "Content-Type": "application/json", "User-Agent": AGENT, "x-goog-api-key": cle})
         try:
@@ -292,7 +307,7 @@ def demander_ia(cle, lot, envoyees, config):
                 donnees = json.loads(reponse.read())
             texte = "".join(p.get("text", "") for p in donnees["candidates"][0]["content"]["parts"] if not p.get("thought"))
             verdicts = {}
-            for v in json.loads(texte[texte.index("["):texte.rindex("]") + 1]):
+            for v in extraire_objets(texte):
                 n, note = int(v["n"]), float(v["note"])
                 if 0 <= n < len(lot):
                     verdicts[n] = {**v, "note": note}
