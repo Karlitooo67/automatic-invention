@@ -712,6 +712,8 @@ def appel_bot(methode, chemin, jeton, corps_json=None):
             return json.loads(corps) if corps else {}
         except urllib.error.HTTPError as e:
             if e.code != 429:
+                if e.code not in (401, 404):  # explication donnee par Discord, sans aucun secret
+                    print(f"Discord refuse {methode} {chemin.split('/')[1]} : {e.read()[:300].decode(errors='replace')}")
                 raise ErreurSource(f"code {e.code}") from None
             try:
                 attente = float(json.loads(e.read()).get("retry_after", 1))
@@ -778,7 +780,7 @@ def preparer_bot(jeton, adresses):
 ECRIRE = DROITS["envoyer des messages"]
 CATEGORIES = {"hausse": (r"haussier", "📈 MARCHÉ HAUSSIER"), "baisse": (r"d[ée]riv[ée]s|levier", "⚠️ DÉRIVÉS, RISQUE ÉLEVÉ"),
               "ancien": (r"garde.?un", "👀 GARDE UN ŒIL"), "suivi": (r"mon.?espace", "🔒 MON ESPACE")}
-SALONS_BASE = {"hausse": (r"hausse(?!.*(moyen|long))", "📈-alertes-hausse"), "baisse": (r"baisse", "📉-alertes-baisse"),
+SALONS_BASE = {"hausse": (r"hausse(?!.*(moyen|long))", "📈-hausse-court-terme"), "baisse": (r"baisse", "📉-alertes-baisse"),
                "suivi": (r"mon.?suivi", "📒-mon-suivi")}
 
 
@@ -833,6 +835,17 @@ def installer_serveur(prive, serveur, bot, jeton):
     for cle, (motif, nom) in SALONS_BASE.items():
         if plan.get(cle) not in existants:
             plan[cle] = trouver(0, motif, cle == "suivi") or creer(cle, nom, 0, plan[f"cat_{cle}"])
+    if existants[plan["hausse"]]["name"] == "📈-alertes-hausse":  # premier nom donne par le bot
+        try:
+            appel_bot("PATCH", f"/channels/{plan['hausse']}", jeton, {"name": SALONS_BASE["hausse"][1]})
+        except ErreurSource as e:
+            print(f"Salon hausse non renommé ({e})")
+    # Tous les salons d'abord ; les listes et leurs emojis, plus lents, viennent ensuite
+    for cle in SALONS_COMMUNS:
+        try:
+            salon_commun(cle, prive, {"salon": plan["hausse"], "serveur": serveur}, list(existants.values()), bot, jeton)
+        except ErreurSource as e:
+            print(f"Salon {cle} non créé ({e}) : nouvel essai plus loin.")
     return adresses_plan(prive)
 
 
@@ -1245,6 +1258,18 @@ def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
         x["maj"] = q["t"]
 
 
+def exemples_alertes(symbole, nom, maintenant):
+    """Une fausse alerte par salon, clairement marquee, pour verifier le rangement et l'affichage."""
+    cas = [("court", "hausse", 10, "hausse, court terme"), ("moyen", "hausse", 10, "hausse, moyen terme"),
+           ("long", "hausse", 10, "hausse, long terme"), ("court", "baisse", 10, "baisse, dérivés"),
+           ("court", "hausse", 120, "info tardive")]
+    return [{"article": {"titre": f"EXEMPLE : {texte}", "lien": "", "date": maintenant - age * 60, "source": "Test"},
+             "titre_fr": f"EXEMPLE : {texte}", "nom": f"{nom} ({symbole})", "categorie": "Fausse nouvelle", "force": 2, "note": 8,
+             "raison": "Ceci est un essai, il n'y a aucune vraie nouvelle. Les cours et le graphique, eux, sont réels.",
+             "concernes": [symbole], "effets": {symbole: sens}, "extra": "", "horizon": horizon, "ancienne": age > AGE_ANCIEN}
+            for horizon, sens, age, texte in cas]
+
+
 def choix_alerte(options, noms):
     """options : [(symbole, sens)]. Renvoie ({emoji: option}, champ a afficher)."""
     options = options[:10]
@@ -1611,8 +1636,8 @@ def main():
             continue
         sens = "hausse" if q["dp"] > 0 else "baisse"
         repere = f"{datetime.fromtimestamp(q['t'], timezone.utc):%Y-%m-%d}|{sens}"
-        ancien = etat["cours"].get(s, {})
-        if ancien.get("repere") == repere and ancien.get("niveau", 0) >= niveau:
+        deja = etat["cours"].get(s, {})
+        if deja.get("repere") == repere and deja.get("niveau", 0) >= niveau:
             continue
         recents = sorted((a for a in articles if a.get("symbole") == s and maintenant - a["date"] < 86400
                           and a["titre"] and not BRUIT.search(a["titre"])
@@ -1661,18 +1686,28 @@ def main():
         champs.append({"name": "📢 Salons", "inline": False, "value":
                        ("📈 Hausse : installé par le bot" if gere_par_bot else "📈 Hausse : ce salon") + "\n📉 Baisse : " + ("connecté" if vente else "absent (secret DISCORD_WEBHOOK_VENTE)")
                        + "\n👜 Suivi : " + ("connecté" if suivi else "absent (secret DISCORD_WEBHOOK_SUIVI)")})
+        if infos["salons"]:  # meme fonction que pour les vraies alertes
+            def lien(horizon, sens, ancienne=False):
+                adresse = destination({"horizon": horizon, "ancienne": ancienne}, sens)
+                return f"<#{infos['salons'][adresse]['salon']}>" if adresse in infos["salons"] else "⚠️ salon introuvable"
+            champs.append({"name": "🧭 Où va chaque alerte", "inline": False, "value":
+                           f"📈 Hausse, court terme : {lien('court', 'hausse')}\n📈 Hausse, moyen terme : {lien('moyen', 'hausse')}\n"
+                           f"📈 Hausse, long terme : {lien('long', 'hausse')}\n📉 Baisse (dérivés) : {lien('court', 'baisse')}\n"
+                           f"🟡 Effet incertain : {lien('court', 'incertain')}\n⏳ Plus de {AGE_ANCIEN} minutes : {lien('court', 'hausse', True)}"})
         champs.append({"name": "👜 Mes actions", "inline": False, "value": bilan_positions + (
             f", {len(prive['positions'])} position(s) suivie(s)" if bilan_positions == "Bot connecté" else "")})
         if pannes:
             champs.append({"name": "⚠️ Sources sans réponse", "value": ", ".join(pannes)[:1000], "inline": False})
         image = image_actions([essai], {}, cours, config, niveaux) if essai in niveaux else None
         if image:
-            champs.append({"name": "Exemple de graphique", "value": "Voici ce que contiendront tes alertes :", "inline": False})
+            champs.append({"name": "Exemple de graphique", "value": "Juste pour vérifier que les images s'affichent :", "inline": False})
         elif essai in niveaux:
             champs.append({"name": "⚠️ Images", "value": "Impossible de dessiner : les alertes partiront en texte.", "inline": False})
-        # Installe par le bot : le message de test va dans l'espace prive du proprietaire
-        echec = not envoyer_blocs(salon_suivi if gere_par_bot else webhook, [({
-            "title": "⚠️ Les alertes fonctionnent, avec un souci" if souci else "✅ Les alertes fonctionnent",
+        # "tests_publics": false dans config.json : rapport dans l'espace prive du proprietaire, sans exemples
+        tests_publics = config.get("tests_publics", True)
+        echec = not envoyer_blocs(salon_suivi if gere_par_bot and not tests_publics else webhook, [({
+            "title": "🔧 Rapport de test : " + ("⚠️ tout marche, avec un souci" if souci else "✅ tout marche"),
+            "description": "**Ceci n'est pas une alerte**, juste une vérification du programme.",
             "color": JAUNE if souci else VERT, "fields": champs}, image)])
 
         for adresse, titre, texte in (
@@ -1681,6 +1716,17 @@ def main():
                                                   "son propre salon.")):
             if adresse and not echec and (installation or not gere_par_bot):
                 echec = not envoyer_blocs(adresse, [({"title": titre, "color": VERT, "fields": [], "description": texte}, None)])
+
+        if tests_publics and gere_par_bot and not echec:
+            for salon, message in prive.pop("exemples", []):  # les exemples du test precedent
+                try:
+                    appel_bot("DELETE", f"/channels/{salon}/messages/{message}", jeton)
+                except ErreurSource:
+                    pass
+            prive["exemples"] = []
+            for al in exemples_alertes(essai, noms[essai], maintenant):
+                a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv), lambda: None,
+                                  salons(al), options(al), al["horizon"]))
 
     # Positions cochees : leurs echecs ne bloquent jamais les alertes
     if not echec:
@@ -1708,6 +1754,8 @@ def main():
                 break
             if i == 0:
                 memoriser()
+            if bloc["title"].startswith("EXEMPLE") and "exemples" in prive:
+                prive["exemples"].append([message["channel_id"], message["id"]])
             if choix:
                 prive["alertes"].append({"h": horizon, "salon": message["channel_id"], "id": message["id"], "ts": int(maintenant),
                                          "titre": bloc["title"][:150], "choix": choix})
