@@ -680,10 +680,10 @@ def chiffrer(texte, cle, inverse=False):
 
 
 def lire_prive(etat, jeton):
-    vide = {"listes": {}, "positions": [], "alertes": [], "utilisees": []}
+    vide = {"listes": {}, "positions": [], "alertes": [], "utilisees": [], "membres": {}}
     try:
         prive = json.loads(chiffrer(etat["prive"], jeton, inverse=True)) if etat.get("prive") else vide
-        return prive if prive.keys() >= vide.keys() else vide
+        return {**vide, **prive}
     except (subprocess.CalledProcessError, ValueError, OSError):
         print("Suivi des positions remis à zéro (jeton du bot changé ?)")
         return vide
@@ -721,6 +721,10 @@ DROITS = {"voir les salons": 1 << 10, "ajouter des réactions": 1 << 6, "voir le
           "gérer les salons": 1 << 4, "envoyer des messages": 1 << 11, "intégrer des liens": 1 << 14, "joindre des fichiers": 1 << 15}
 
 
+VOIR = DROITS["voir les salons"]
+MAX_MEMBRES = 30       # Discord limite le nombre de salons d'un serveur
+
+
 def adresse_salon(salon):
     return f"{API_DISCORD}/channels/{salon}/messages"
 
@@ -729,7 +733,7 @@ def preparer_bot(jeton, adresses):
     """Verifie ce que le bot peut faire. adresses : {nom du salon: webhook}. Rien n'est publie ici."""
     moi = appel_bot("GET", "/users/@me", jeton)
     serveurs = {g["id"]: int(g.get("permissions", 0)) for g in appel_bot("GET", "/users/@me/guilds", jeton)}
-    infos = {"salons": {}, "soucis": [], "invitation":
+    infos = {"salons": {}, "soucis": [], "bot": moi["id"], "invitation":
              f"https://discord.com/oauth2/authorize?client_id={moi['id']}&scope=bot&permissions={sum(DROITS.values())}"}
     for nom, adresse in adresses.items():
         if adresse in infos["salons"]:
@@ -768,6 +772,12 @@ def lire_reactions(salon, message, jeton):
             for x in m.get("reactions", []) if x["emoji"].get("name")}
 
 
+def cliqueurs(salon, message, emoji, jeton):
+    """{identifiant: nom} des personnes (hors bots) qui ont clique sur cet emoji."""
+    gens = appel_bot("GET", f"/channels/{salon}/messages/{message}/reactions/{urllib.parse.quote(emoji)}?limit=100", jeton)
+    return {g["id"]: g.get("global_name") or g.get("username") or "membre" for g in gens if not g.get("bot")}
+
+
 def publier_liste(sens, config, adresse):
     entreprises = config["entreprises"][:20]  # Discord : 20 reactions differentes par message
     lignes = "\n".join(f"{pastille_liste(i)}  {e['nom']}" for i, e in enumerate(entreprises))
@@ -784,7 +794,7 @@ def publier_liste(sens, config, adresse):
 
 
 def lire_sources(prive, config, adresses, infos, jeton, maintenant):
-    """Tout ce qui peut etre coche : {cle: {s, sens, coche, titre}}. Les cles illisibles sont absentes."""
+    """Tout ce qui peut etre coche : {cle: {s, sens, titre, gens}}. Les cles illisibles sont absentes."""
     sources, soucis = {}, []
     for sens, adresse in adresses.items():
         if adresse not in infos["salons"]:
@@ -805,7 +815,9 @@ def lire_sources(prive, config, adresses, infos, jeton, maintenant):
                 liste = prive["listes"][sens] = publier_liste(sens, config, adresse)
             for i, s in enumerate(liste["symboles"]):
                 emoji = pastille_liste(i)
-                sources[f"{liste['id']}|{emoji}"] = {"s": s, "sens": sens, "coche": reactions.get(emoji, (False, 0))[0], "titre": ""}
+                sources[f"{liste['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": "",
+                                                     "gens": cliqueurs(liste["salon"], liste["id"], emoji, jeton)
+                                                     if reactions.get(emoji, (False, 0))[0] else {}}
             poser(liste["salon"], liste["id"], [pastille_liste(i) for i in range(len(liste["symboles"]))
                                                 if not reactions.get(pastille_liste(i), (0, False))[1]], jeton)
         except ErreurSource as e:
@@ -823,8 +835,12 @@ def lire_sources(prive, config, adresses, infos, jeton, maintenant):
             continue
         gardees.append(a)
         for emoji, (s, sens) in a["choix"].items():
-            sources[f"{a['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": a["titre"],
-                                            "coche": reactions.get(emoji.replace("\ufe0f", ""), (False, 0))[0]}
+            try:
+                gens = (cliqueurs(a["salon"], a["id"], emoji, jeton)
+                        if reactions.get(emoji.replace("\ufe0f", ""), (False, 0))[0] else {})
+            except ErreurSource:
+                continue  # relu au prochain passage
+            sources[f"{a['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": a["titre"], "gens": gens}
     prive["alertes"] = gardees[-60:]
     return sources, soucis
 
@@ -833,22 +849,32 @@ def gain_position(x, q):
     return round((q["c"] / x["prix"] - 1) * 100 * (1 if x["sens"] == "hausse" else -1), 2)
 
 
-def suivre_positions(prive, sources, cours, jeton, maintenant):
-    """Compare les coches aux positions et renvoie [(position, evenement)]."""
+def suivre_positions(prive, sources, cours, proprio, jeton, maintenant):
+    """Compare les clics de chaque personne a ses positions et renvoie [(position, evenement)]."""
+    # Avant les espaces prives, tout appartenait au proprietaire du serveur.
+    for x in prive["positions"]:
+        x.setdefault("u", proprio)
+    prive["utilisees"] = [c if c.count("|") == 2 else f"{c}|{proprio}" for c in prive["utilisees"]]
     evenements, illisible = [], prive.pop("illisibles", False)
     for cle, source in sources.items():
-        if not source["coche"]:
-            x = next((p for p in prive["positions"] if p["source"] == cle), None)
-            if x:
+        for x in prive["positions"]:
+            if x["source"] == cle and x["u"] not in source["gens"]:
                 evenements.append((x, "fin"))
-            if cle in prive["utilisees"]:
-                prive["utilisees"].remove(cle)
-        elif cle not in prive["utilisees"]:
-            prive["utilisees"].append(cle)
+        prive["utilisees"] = [c for c in prive["utilisees"] if c.rpartition("|")[0] != cle or c.rpartition("|")[2] in source["gens"]]
+        for u, pseudo in source["gens"].items():
+            if f"{cle}|{u}" in prive["utilisees"]:
+                continue
+            if u != proprio and u not in prive["membres"]:
+                if len(prive["membres"]) >= MAX_MEMBRES:
+                    print("Nombre maximal de membres suivis atteint.")
+                    continue
+                prive["membres"][u] = {"nom": pseudo}
+            prive["utilisees"].append(f"{cle}|{u}")
             s, sens = source["s"], source["sens"]
-            if any(p["s"] == s and p["sens"] == sens for p in prive["positions"] + [x for x, e in evenements if e == "entree"]):
+            if any((p["s"], p["sens"], p["u"]) == (s, sens, u)
+                   for p in prive["positions"] + [x for x, e in evenements if e == "entree"]):
                 continue  # deja suivie
-            x = {"s": s, "sens": sens, "ts": int(maintenant), "source": cle, "titre": source["titre"], "dernier": 0, "vus": []}
+            x = {"s": s, "sens": sens, "u": u, "ts": int(maintenant), "source": cle, "titre": source["titre"], "dernier": 0, "vus": []}
             q = cours.get(s)
             if q and q.get("c") and maintenant - q["t"] <= 1800:
                 x.update(prix=q["c"], t0=q["t"])
@@ -861,7 +887,8 @@ def suivre_positions(prive, sources, cours, jeton, maintenant):
             continue
         if x.get("carte"):
             try:
-                if lire_reactions(*x["carte"], jeton).get(SORTIE, (False, 0))[0]:
+                if (lire_reactions(*x["carte"], jeton).get(SORTIE, (False, 0))[0]
+                        and x["u"] in cliqueurs(*x["carte"], SORTIE, jeton)):
                     evenements.append((x, "fin"))
                     continue
             except ErreurSource as e:
@@ -937,15 +964,48 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
     return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux), [s], {}, cours, config, niveaux)
 
 
-def creer_salon(x, nom, infos_suivi, jeton):
-    """Un salon par position, range a cote du salon suivi."""
-    parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
+def salon_prive(nom, genre, parent, u, infos, serveur, jeton):
+    """Salon (0) ou categorie (4) visible seulement par cette personne, le bot et les administrateurs."""
+    return appel_bot("POST", f"/guilds/{serveur}/channels", jeton, {
+        "name": nom, "type": genre, **({"parent_id": parent} if parent else {}), "permission_overwrites": [
+            {"id": serveur, "type": 0, "deny": str(VOIR)},  # @everyone
+            {"id": u, "type": 1, "allow": str(VOIR)}, {"id": infos["bot"], "type": 1, "allow": str(VOIR)}]})["id"]
+
+
+def espace_membre(prive, u, infos, serveur, jeton):
+    """Categorie privee d'un membre, avec son salon « mon-suivi ». Recree si elle a ete supprimee."""
+    membre = prive["membres"][u]
+    for cle in ("categorie", "suivi"):
+        if membre.get(cle):
+            try:
+                appel_bot("GET", f"/channels/{membre[cle]}", jeton)
+            except ErreurSource as e:
+                if str(e) != "code 404":
+                    raise
+                del membre[cle]
+    if not membre.get("categorie"):
+        membre.pop("suivi", None)
+        membre["categorie"] = salon_prive(f"🔒 Espace de {membre['nom']}"[:90], 4, None, u, infos, serveur, jeton)
+    if not membre.get("suivi"):
+        membre["suivi"] = salon_prive("mon-suivi", 0, membre["categorie"], u, infos, serveur, jeton)
+        envoyer(adresse_salon(membre["suivi"]), {"embeds": [{
+            "title": f"🔒 Bienvenue dans ton espace, {membre['nom']}"[:250], "color": BLEU, "description":
+            "Les autres membres ne voient pas ces salons. Seuls les administrateurs du serveur y ont accès.\n"
+            "Tu verras ici tes entrées et tes sorties. Chaque action cochée a son propre salon."}]})
+    return membre
+
+
+def creer_salon(prive, x, nom, infos, infos_suivi, proprio, jeton):
+    """Un salon prive par position, dans l'espace de la personne."""
+    if x["u"] == proprio:
+        parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
+    else:
+        parent = espace_membre(prive, x["u"], infos, infos_suivi["serveur"], jeton)["categorie"]
     nom_salon = ("📈-" if x["sens"] == "hausse" else "📉-") + re.sub(r"[^\w]+", "-", nom.split(" (")[0].lower()).strip("-")
-    return appel_bot("POST", f"/guilds/{infos_suivi['serveur']}/channels", jeton,
-                     {"name": nom_salon, "type": 0, **({"parent_id": parent} if parent else {})})["id"]
+    return salon_prive(nom_salon, 0, parent, x["u"], infos, infos_suivi["serveur"], jeton)
 
 
-def salon_anciennes(prive, infos_suivi, jeton):
+def salon_anciennes(prive, voisin, jeton):
     """Salon « info tardive » : celui de l'utilisateur s'il existe, sinon cree par le bot. Renvoie son adresse."""
     if prive.get("ancien"):
         try:
@@ -954,11 +1014,11 @@ def salon_anciennes(prive, infos_suivi, jeton):
         except ErreurSource as e:
             if str(e) != "code 404":
                 raise
-    existants = appel_bot("GET", f"/guilds/{infos_suivi['serveur']}/channels", jeton)
+    existants = appel_bot("GET", f"/guilds/{voisin['serveur']}/channels", jeton)
     prive["ancien"] = next((c["id"] for c in existants if c.get("type") == 0 and "tardive" in c.get("name", "").lower()), None)
     if not prive["ancien"]:
-        parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
-        prive["ancien"] = appel_bot("POST", f"/guilds/{infos_suivi['serveur']}/channels", jeton, {
+        parent = appel_bot("GET", f"/channels/{voisin['salon']}", jeton).get("parent_id")
+        prive["ancien"] = appel_bot("POST", f"/guilds/{voisin['serveur']}/channels", jeton, {
             "name": "⏳-info-tardive", "type": 0, **({"parent_id": parent} if parent else {})})["id"]
     envoyer(adresse_salon(prive["ancien"]), {"embeds": [{
         "title": "⏳ Infos tardives", "color": GRIS, "description":
@@ -967,23 +1027,36 @@ def salon_anciennes(prive, infos_suivi, jeton):
     return adresse_salon(prive["ancien"])
 
 
-def envoyer_position(x, bloc, salon_suivi):
-    """Dans le salon de la position, sinon dans le salon suivi."""
-    return (x.get("salon") and envoyer_blocs(adresse_salon(x["salon"]), [bloc])) or envoyer_blocs(salon_suivi, [bloc])
+def sommaire(prive, x, salon_suivi, proprio):
+    """Salon « mon suivi » de la personne. Jamais celui du proprietaire pour un autre membre."""
+    if x["u"] == proprio:
+        return salon_suivi
+    suivi = prive["membres"].get(x["u"], {}).get("suivi")
+    return adresse_salon(suivi) if suivi else None
+
+
+def envoyer_position(prive, x, bloc, salon_suivi, proprio):
+    """Dans le salon de la position, sinon dans le « mon suivi » de la personne."""
+    message = envoyer_blocs(adresse_salon(x["salon"]), [bloc]) if x.get("salon") else False
+    secours = sommaire(prive, x, salon_suivi, proprio)
+    return message or (envoyer_blocs(secours, [bloc]) if secours else False)
 
 
 def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, salon_suivi, jeton, maintenant):
-    infos_suivi = infos["salons"].get(salon_suivi)
+    infos_suivi, proprio = infos["salons"].get(salon_suivi), infos["proprio"]
     if evenement == "entree" and infos_suivi:
         try:
-            x["salon"] = creer_salon(x, nom, infos_suivi, jeton)
+            x["salon"] = creer_salon(prive, x, nom, infos, infos_suivi, proprio, jeton)
         except ErreurSource as e:
-            print(f"Salon non créé ({e}) : la position sera suivie dans le salon suivi.")
+            print(f"Salon non créé ({e}).")
+    salon_resume = sommaire(prive, x, salon_suivi, proprio)
     bloc = bloc_position(x, evenement, nom, cours, config, niveaux, maintenant)
-    message = envoyer_position(x, bloc, salon_suivi)
+    message = envoyer_position(prive, x, bloc, salon_suivi, proprio)
     if not message:
         if evenement == "entree":
-            prive["utilisees"].remove(x["source"])  # sera retente au prochain passage
+            prive["utilisees"].remove(f"{x['source']}|{x['u']}")  # sera retente au prochain passage
+        elif evenement == "fin":
+            prive["positions"].remove(x)
         return
     if evenement == "entree":
         prive["positions"].append(x)
@@ -992,14 +1065,14 @@ def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, sa
             x["carte"] = [message["channel_id"], message["id"]]
         except ErreurSource as e:
             print(f"Emoji de sortie non posé ({e})")
-        if x.get("salon"):  # une ligne dans le sommaire
-            envoyer(salon_suivi, {"embeds": [{"color": VERT if x["sens"] == "hausse" else ROUGE, "title": f"✅ Rentré : {nom}",
+        if x.get("salon") and salon_resume:  # une ligne dans le sommaire
+            envoyer(salon_resume, {"embeds": [{"color": VERT if x["sens"] == "hausse" else ROUGE, "title": f"✅ Rentré : {nom}",
                                               "description": f"{quand(x['ts']).capitalize()}, {SENS[x['sens']]}\nSuivi complet : <#{x['salon']}>"}]})
     elif evenement == "fin":
         prive["positions"].remove(x)
-        if x.get("salon") and message["channel_id"] == x["salon"]:
+        if x.get("salon") and salon_resume and message["channel_id"] == x["salon"]:
             resultat = next((f["value"] for f in bloc[0]["fields"] if f["name"] == "Dans ton sens"), "non mesuré")
-            envoyer(salon_suivi, {"embeds": [{"color": bloc[0]["color"], "title": f"🏁 Sorti : {nom}",
+            envoyer(salon_resume, {"embeds": [{"color": bloc[0]["color"], "title": f"🏁 Sorti : {nom}",
                                               "description": f"{quand(maintenant).capitalize()}\nVariation de l'action dans ton sens : {resultat}"}]})
             try:
                 ancien = appel_bot("GET", f"/channels/{x['salon']}", jeton).get("name", "")
@@ -1023,15 +1096,6 @@ def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
     adresse = (adresse_salon(salon) if salon == x.get("salon") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
     if envoyer_blocs(adresse, [bloc_position(x, "entree", nom, cours, config, niveaux, maintenant)], "PATCH"):
         x["maj"] = q["t"]
-
-
-def signaler_tenues(resultat, symboles, prive):
-    bloc, image = resultat
-    tenues = [x for x in prive["positions"] if x["s"] in symboles]
-    if tenues:
-        bloc["fields"].insert(0, {"name": "👜 Tu as une position", "inline": False, "value": "\n".join(
-            f"**{x['s']}** {SENS[x['sens']]}" + (f" : <#{x['salon']}>" if x.get("salon") else "") for x in tenues)})
-    return bloc, image
 
 
 def choix_alerte(options, noms):
@@ -1229,7 +1293,7 @@ def main():
 
     etat.setdefault("avis", [])
     etat.setdefault("suivis", [])
-    prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": [], "alertes": [], "utilisees": []}
+    prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": [], "alertes": [], "utilisees": [], "membres": {}}
     prive_avant = json.dumps(prive, sort_keys=True)
 
     articles, cours, ok, pannes, marche = [], {}, 0, [], None
@@ -1290,13 +1354,17 @@ def main():
         adresses = {"hausse": webhook, "baisse": salon_vente}
         try:
             infos = preparer_bot(jeton, {**adresses, "suivi": salon_suivi})
-            sources, soucis = lire_sources(prive, config, adresses, infos, jeton, maintenant)
-            positions = suivre_positions(prive, sources, cours, jeton, maintenant)
-            soucis = infos["soucis"] + soucis
-            if salon_suivi in infos["salons"]:
+            soucis = list(infos["soucis"])
+            if infos["salons"]:
+                serveur = next(iter(infos["salons"].values()))["serveur"]
+                infos["proprio"] = appel_bot("GET", f"/guilds/{serveur}", jeton)["owner_id"]
+                sources, soucis_listes = lire_sources(prive, config, adresses, infos, jeton, maintenant)
+                positions = suivre_positions(prive, sources, cours, infos["proprio"], jeton, maintenant)
+                soucis += soucis_listes
+            if webhook in infos["salons"]:
                 try:
-                    ancien = salon_anciennes(prive, infos["salons"][salon_suivi], jeton)
-                    infos["salons"][ancien] = {"salon": prive["ancien"], "serveur": infos["salons"][salon_suivi]["serveur"]}
+                    ancien = salon_anciennes(prive, infos["salons"][webhook], jeton)
+                    infos["salons"][ancien] = {"salon": prive["ancien"], "serveur": infos["salons"][webhook]["serveur"]}
                 except ErreurSource as e:
                     soucis.append(f"salon info tardive inutilisable ({e})")
             bilan_positions = "Bot connecté" if not soucis else (
@@ -1338,7 +1406,7 @@ def main():
             if effet in SENS and effet != x["sens"] and not any(x is y and e == "fin" for y, e in positions):
                 nom = next(e["nom"] for e in config["entreprises"] if e["symbole"] == x["s"])
                 contraires.append((x, al, nom))
-        a_envoyer.append((al["concernes"], lambda niv, al=al: signaler_tenues(bloc_actu(al, cours, config, niv), al["concernes"], prive),
+        a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv),
                           lambda t=trace, al=al: (etat["envoyees"].append(t), al["ancienne"] or (noter_avis(etat, al, maintenant),
                                                   ouvrir_suivis(etat, al, cours, niveaux, config, maintenant))), salons(al), options(al)))
 
@@ -1361,8 +1429,7 @@ def main():
         texte = ""
         if recents:
             texte = "**Dernières actualités** (cause non confirmée)\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
-        a_envoyer.append(([s], lambda niv, s=s, texte=texte: signaler_tenues(
-                              bloc_variation(s, noms[s], texte, cours, config, niv), [s], prive),
+        a_envoyer.append(([s], lambda niv, s=s, texte=texte: bloc_variation(s, noms[s], texte, cours, config, niv),
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}}),
                           [webhook if sens == "hausse" else salon_vente],
                           {webhook if sens == "hausse" else salon_vente: [(s, sens)]}))
@@ -1457,7 +1524,7 @@ def main():
                     print(f"Emojis non posés ({e})")
     for x, al, nom in contraires:
         if not echec and x in prive["positions"]:
-            envoyer_position(x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi)
+            envoyer_position(prive, x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi, infos["proprio"])
 
     # Bilan du week-end : le samedi a partir de 10 h, ou le dimanche si le samedi a ete manque
     paris = datetime.fromtimestamp(maintenant, ZoneInfo("Europe/Paris"))
