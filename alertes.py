@@ -28,6 +28,7 @@ GEMINI = os.environ.get("GEMINI_URL", "https://generativelanguage.googleapis.com
 TWELVE = os.environ.get("TWELVE_URL", "https://api.twelvedata.com")
 MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
+VERT, ROUGE, JAUNE, BLEU = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5
 MAX_ARTICLES_IA = 40   # par passage
 AGENT = "AlertesActu/1.0 (usage personnel)"
 PAUSE_API = float(os.environ.get("PAUSE_API", "1.1"))  # reste sous 60 appels/minute
@@ -428,7 +429,7 @@ def lire_niveaux(symbole, cle):
         raise ErreurSource("réponse illisible") from None
     if len(bougies) < 60:
         raise ErreurSource("historique trop court")
-    return {"jour": jour, **calculer_zones(bougies)}
+    return {"jour": jour, **calculer_zones(bougies), "courbe": [[b["d"], b["c"]] for b in bougies[-90:]]}
 
 
 def nombre(x, signe=False):
@@ -461,6 +462,38 @@ def phrase_niveaux(niveaux, cours):
     return texte + f"\nTendance : {'au-dessus' if prix > niveaux['mm50'] else 'en dessous'} de sa moyenne 50 jours"
 
 
+def reperes(niveaux, cours):
+    """Resistance et support les plus proches, pour le dessin."""
+    prix = cours["c"]
+    dessus = [z[0] for z in niveaux["zones"] if z[0] > prix] or [v for v in [niveaux["haut"]] if v > prix]
+    dessous = [z[0] for z in niveaux["zones"] if z[0] <= prix] or [v for v in [niveaux["bas"]] if v < prix]
+    return ([("Résistance", min(dessus))] if dessus else []) + ([("Support", max(dessous))] if dessous else [])
+
+
+def image_actions(symboles, alerte, cours, config, niveaux):
+    """PNG des actions, ou None : l'alerte part alors en texte."""
+    noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
+    try:
+        import graphique
+        return graphique.dessiner([{
+            "symbole": s, "nom": f"{noms[s].split(' (')[0]} ({s})", "nom_court": noms[s].split(" (")[0], "cours": cours.get(s),
+            "niveaux": niveaux.get(s), "effet": (alerte.get("effets") or {}).get(s),
+            "reperes": reperes(niveaux[s], cours[s]) if niveaux.get(s) and cours.get(s, {}).get("c") else []} for s in symboles])
+    except Exception as e:  # une image ratee ne doit jamais bloquer une alerte
+        print(f"Image impossible ({type(e).__name__}: {e})")
+        return None
+
+
+def jauge(note):
+    pleins = max(0, min(10, round(note)))
+    return "▰" * pleins + "▱" * (10 - pleins) + f"  **{note:g}/10**"
+
+
+def couleur_effet(effets):
+    sens = set((effets or {}).values())
+    return VERT if sens == {"hausse"} else ROUGE if sens == {"baisse"} else JAUNE
+
+
 def ligne_action(symbole, alerte, cours, niveaux):
     c = cours.get(symbole)
     effet = {"hausse": "📈 plutôt favorable", "baisse": "📉 plutôt défavorable",
@@ -477,21 +510,47 @@ def champs_actions(symboles, alerte, cours, niveaux):
              "value": ligne_action(s, alerte, cours, niveaux)[:1024], "inline": False} for i, s in enumerate(symboles)]
 
 
+def finir_bloc(bloc, image, symboles, alerte, cours, config, niveaux):
+    """Ajoute l'image (ou le texte de secours) et les codes ISIN."""
+    if image is None:
+        bloc["fields"] += champs_actions(symboles, alerte, cours, niveaux)
+    elif len(symboles) == 1:
+        # L'image montre deja les prix : on ne garde que ce qu'elle ne dit pas.
+        lignes = [x for x in phrase_niveaux(niveaux.get(symboles[0]), cours.get(symboles[0])).split("\n")
+                  if x.startswith(("⚡", "Tendance"))]
+        if lignes:
+            bloc["fields"].append({"name": "📊 Graphique", "value": "\n".join(lignes), "inline": False})
+    if alerte.get("extra"):
+        bloc["fields"].append({"name": "👀 À regarder aussi", "value": alerte["extra"], "inline": False})
+    bloc["fields"] += champ_isin(symboles, config)
+    return bloc, image
+
+
 def bloc_actu(alerte, cours, config, niveaux):
-    a = alerte["article"]
+    a, effets = alerte["article"], alerte.get("effets")
+    symboles = alerte["concernes"]
     champs = []
     if alerte.get("raison"):
-        champs.append({"name": f"Pourquoi c'est important ({alerte['note']:g}/10)", "value": alerte["raison"], "inline": False})
-    champs += champs_actions(alerte["concernes"], alerte, cours, niveaux)
-    if alerte["extra"]:
-        champs.append({"name": "Aussi", "value": alerte["extra"], "inline": False})
-    champs += champ_isin(alerte["concernes"], config)
-    bloc = {"title": f"{'🔴' if alerte['force'] == 3 else '🟠'} {alerte['nom']}"[:256],
-            "description": f"**{alerte.get('titre_fr') or a['titre'][:900]}**\n{alerte['categorie']} · {a['source']} · <t:{int(a['date'])}:R>",
-            "color": 0xD93025 if alerte["force"] == 3 else 0xF29900, "fields": champs}
+        champs.append({"name": "💡 Pourquoi c'est important", "value": alerte["raison"], "inline": False})
+    if "note" in alerte:
+        champs.append({"name": "🔥 Importance", "value": jauge(alerte["note"]), "inline": True})
+    champs.append({"name": "🕒 Publié", "value": f"<t:{int(a['date'])}:R>", "inline": True})
+    bloc = {"author": {"name": f"{'ALERTE MAJEURE' if alerte['force'] == 3 else 'ALERTE'} · {alerte['nom']}"[:256]},
+            "title": (alerte.get("titre_fr") or a["titre"])[:256], "fields": champs,
+            "color": couleur_effet(effets) if effets else JAUNE,
+            "footer": {"text": f"{a['source']} · {alerte['categorie']} · Avis d'une IA, pas un conseil d'achat"[:2000] if effets
+                       else f"{a['source']} · {alerte['categorie']}"[:2000]}}
     if a["lien"].startswith(("http://", "https://")):
         bloc["url"] = a["lien"]
-    return bloc
+    return finir_bloc(bloc, image_actions(symboles, alerte, cours, config, niveaux), symboles, alerte, cours, config, niveaux)
+
+
+def bloc_variation(s, nom, texte, cours, config, niveaux):
+    hausse = cours[s]["dp"] > 0
+    bloc = {"author": {"name": f"MOUVEMENT DE COURS · {nom} ({s})"}, "color": VERT if hausse else ROUGE,
+            "title": f"{'▲ Forte hausse' if hausse else '▼ Forte baisse'} : {nombre(cours[s]['dp'], True)} % aujourd'hui",
+            "description": texte, "fields": []}
+    return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux), [s], {}, cours, config, niveaux)
 
 
 def noter_avis(etat, alerte, maintenant):
@@ -561,19 +620,41 @@ def bilan_hebdo(etat, maintenant):
         verdict = "Pour l'instant, l'IA ne fait pas nettement mieux que le hasard."
     else:
         verdict = "Mieux que le hasard pour l'instant. Cela ne garantit rien pour la suite."
-    return {"title": "📊 Bilan de la semaine : l'IA voit-elle juste ?", "color": 0x1A73E8, "fields": champs,
+    return {"title": "📊 Bilan de la semaine : l'IA voit-elle juste ?", "color": BLEU, "fields": champs,
             "description": f"**{verdict}**\nÀ pile ou face, on aurait environ 50 %. Frais et écart achat-vente non comptés."}
 
 
-def envoyer(webhook, contenu):
+def envoyer_blocs(webhook, blocs):
+    """blocs : liste de (embed, png ou None)."""
+    embeds, fichiers = [], []
+    for bloc, image in blocs:
+        if image:
+            nom = f"graphique{len(fichiers)}.png"
+            bloc = {**bloc, "image": {"url": f"attachment://{nom}"}}
+            fichiers.append((nom, image))
+        embeds.append(bloc)
+    return envoyer(webhook, {"embeds": embeds}, fichiers)
+
+
+def envoyer(webhook, contenu, fichiers=()):
     corps = json.dumps({**contenu, "allowed_mentions": {"parse": []}}).encode()
+    type_corps = "application/json"
+    if fichiers:
+        limite = "----alertes" + hashlib.sha256(corps).hexdigest()[:24]
+        morceaux = [f'--{limite}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
+                    f"Content-Type: application/json\r\n\r\n".encode() + corps]
+        for i, (nom, donnees) in enumerate(fichiers):
+            morceaux.append(f'--{limite}\r\nContent-Disposition: form-data; name="files[{i}]"; filename="{nom}"\r\n'
+                            f"Content-Type: image/png\r\n\r\n".encode() + donnees)
+        corps = b"\r\n".join(morceaux) + f"\r\n--{limite}--\r\n".encode()
+        type_corps = f"multipart/form-data; boundary={limite}"
     # wait=true : Discord renvoie le message cree, seule vraie preuve de reception.
     adresse = webhook.split("?")[0] + "?wait=true"
     for _ in range(4):
         requete = urllib.request.Request(adresse, data=corps, method="POST",
-                                         headers={"Content-Type": "application/json", "User-Agent": AGENT})
+                                         headers={"Content-Type": type_corps, "User-Agent": AGENT})
         try:
-            with urllib.request.urlopen(requete, timeout=20) as reponse:
+            with urllib.request.urlopen(requete, timeout=60) as reponse:
                 message = json.loads(reponse.read())
             if not (isinstance(message, dict) and message.get("id") and message.get("channel_id")):
                 raise ValueError
@@ -701,16 +782,15 @@ def main():
                           and a["titre"] and not BRUIT.search(a["titre"])
                           and nomme(next(e for e in config["entreprises"] if e["symbole"] == s), a["titre"])),
                          key=lambda a: -a["date"])[:3]
-        texte = f"**{q['dp']:+.1f} % aujourd'hui**, cours {q['c']:.2f} $".replace(".", ",")
+        texte = ""
         if recents:
-            texte += "\n\nDernières actualités, cause non confirmée :\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
-        a_envoyer.append(([s], lambda niv, s=s, sens=sens, texte=texte: {"title": f"{'📈' if sens == 'hausse' else '📉'} {noms[s]} ({s}) : forte {sens}",
-                           "description": texte, "color": 0x1A73E8, "fields": champs_actions([s], {}, cours, niv) + champ_isin([s], config)},
+            texte = "**Dernières actualités** (cause non confirmée)\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
+        a_envoyer.append(([s], lambda niv, s=s, texte=texte: bloc_variation(s, noms[s], texte, cours, config, niv),
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}})))
 
     # Supports et resistances, seulement pour les actions des alertes, une fois par jour et par action
     jour_ny = f"{datetime.now(ZoneInfo('America/New_York')):%Y-%m-%d}"
-    niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny}
+    niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n}
     bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
     if cle_12:
         voulus = list(dict.fromkeys(s for symboles, _, _ in a_envoyer for s in symboles))
@@ -724,26 +804,35 @@ def main():
                 bilan_niveaux = f"⚠️ Supports et résistances indisponibles ({s} : {e})"
                 print(bilan_niveaux)
                 break
-        essai = config["entreprises"][0]["symbole"]
-        if manuel and essai in niveaux and cours.get(essai):
-            bilan_niveaux += f", exemple :\n{ligne_action(essai, {}, cours, niveaux)}"
-
     echec = False
     if premiere_fois or manuel:
-        bilan = (f"✅ Les alertes fonctionnent. {len(articles)} articles lus, {len(cours)} cours reçus, "
-                 f"{len(a_envoyer)} alerte(s) à envoyer.\n{bilan_ia}\n{bilan_niveaux}")
+        essai = config["entreprises"][0]["symbole"]
+        souci = bool(pannes) or "⚠️" in bilan_ia + bilan_niveaux
+        champs = [{"name": "📰 Articles lus", "value": f"**{len(articles)}**", "inline": True},
+                  {"name": "💵 Cours reçus", "value": f"**{len(cours)}**", "inline": True},
+                  {"name": "🔔 Alertes à envoyer", "value": f"**{len(a_envoyer)}**", "inline": True},
+                  {"name": "🤖 Tri", "value": bilan_ia[:1000], "inline": False},
+                  {"name": "📊 Graphiques", "value": bilan_niveaux[:1000], "inline": False}]
         if cle_ia:
-            bilan += f"\nAvis de l'IA suivis : {len(etat['avis'])}. " + ligne_taux("Après 1 jour", etat["avis"], "j1")
+            champs.append({"name": "🎯 Réussite de l'IA", "inline": False, "value":
+                           f"{len(etat['avis'])} avis suivis\n" + ligne_taux("Après 1 jour", etat["avis"], "j1")})
         if pannes:
-            bilan += "\n⚠️ Sources sans réponse : " + ", ".join(pannes)
-        echec = not envoyer(webhook, {"content": bilan[:1900]})
+            champs.append({"name": "⚠️ Sources sans réponse", "value": ", ".join(pannes)[:1000], "inline": False})
+        image = image_actions([essai], {}, cours, config, niveaux) if essai in niveaux else None
+        if image:
+            champs.append({"name": "Exemple de graphique", "value": "Voici ce que contiendront tes alertes :", "inline": False})
+        elif essai in niveaux:
+            champs.append({"name": "⚠️ Images", "value": "Impossible de dessiner : les alertes partiront en texte.", "inline": False})
+        echec = not envoyer_blocs(webhook, [({
+            "title": "⚠️ Les alertes fonctionnent, avec un souci" if souci else "✅ Les alertes fonctionnent",
+            "color": JAUNE if souci else VERT, "fields": champs}, image)])
 
     # Lots de 2 blocs (Discord limite un message a 6000 caracteres) ; une alerte n'est memorisee que si Discord l'a acceptee.
     for i in range(0, len(a_envoyer), 2):
         if echec:
             break
         lot = a_envoyer[i:i + 2]
-        if envoyer(webhook, {"embeds": [creer(niveaux) for _, creer, _ in lot]}):
+        if envoyer_blocs(webhook, [creer(niveaux) for _, creer, _ in lot]):
             for _, _, memoriser in lot:
                 memoriser()
         else:
