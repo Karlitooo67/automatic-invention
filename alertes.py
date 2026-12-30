@@ -1224,6 +1224,9 @@ def envoyer_position(prive, x, bloc, salon_suivi, proprio):
 
 def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, salon_suivi, jeton, maintenant):
     infos_suivi, proprio = infos["salons"].get(salon_suivi), infos["proprio"]
+    if evenement == "fin" and "prix" in x and cours.get(x["s"], {}).get("c"):  # pour le journal de trading
+        prive["journal"] = (prive.get("journal", []) + [{"u": x["u"], "s": x["s"], "sens": x["sens"], "h": x.get("h", "court"), "ts": x["ts"],
+                            "fin": int(maintenant), "gain": gain_position(x, cours[x["s"]]), "haut": x.get("haut", 0), "bas": x.get("bas", 0)}])[-500:]
     if evenement == "entree" and infos_suivi:
         try:
             x["salon"] = creer_salon(prive, x, nom, infos, infos_suivi, proprio, jeton)
@@ -1542,7 +1545,7 @@ def main():
         jour = datetime.now(timezone.utc)
         periode = f"&from={(jour - timedelta(days=1)):%Y-%m-%d}&to={jour:%Y-%m-%d}"
         articles += articles_finnhub(essayer("Finnhub général", lambda: finnhub("/news?category=general", cle)) or [])
-        if etat["avis"]:
+        if etat["avis"] or jeton:
             q = essayer("Cours du marché", lambda: finnhub("/quote?symbol=SPY", cle))  # fonds qui suit le S&P 500
             marche = q if isinstance(q, dict) and q.get("c") else None
         for e in config["entreprises"]:
@@ -1786,6 +1789,16 @@ def main():
     for x, al, nom in contraires:
         if not echec and x in prive["positions"]:
             envoyer_position(prive, x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi, infos["proprio"])
+
+    # Agenda, tableau de bord, briefing, pronostics et journaux : jamais bloquants pour les alertes
+    if gere_par_bot and not echec:
+        try:
+            import types
+            import vitrine
+            vitrine.animer(types.SimpleNamespace(**globals()), etat, prive, config, cours, marche, infos, salon_suivi, jeton, cle,
+                           maintenant, manuel and config.get("tests_publics", True))
+        except Exception as e:
+            print(f"Vitrine indisponible ({type(e).__name__} {str(e)[:150]})")
 
     # Bilan du week-end : le samedi a partir de 10 h, ou le dimanche si le samedi a ete manque
     paris = datetime.fromtimestamp(maintenant, ZoneInfo("Europe/Paris"))
