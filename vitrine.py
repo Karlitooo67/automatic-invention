@@ -439,9 +439,13 @@ def pronostics(A, V, salon, cours, noms, ny, jeton):
         if message:
             V["prono"] = {"jour": jour, "s": s, "salon": salon, "id": message["id"]}
             A.poser(salon, message["id"], [HAUT, BAS], jeton)
+            V["prono"]["emojis"] = True
         return
     if not p or p["jour"] != jour or p.get("fini"):
         return
+    if not p.get("emojis") and heure < 9.5:  # Discord avait refuse : nouvel essai
+        A.poser(salon, p["id"], [HAUT, BAS], jeton)
+        p["emojis"] = True
     ferme = fermeture(ny.date())
     if "votes" not in p and 9.5 <= heure < ferme - 0.5:  # les clics d'apres ne comptent plus
         h, b = (A.cliqueurs(salon, p["id"], e, jeton) for e in (HAUT, BAS))
@@ -517,6 +521,35 @@ def publier(A, V, cle, salon, blocs, jeton):
     return bool(message)
 
 
+def droits_jeu(A, serveur, bot):
+    """Pronostics : on peut cliquer sur les emojis deja poses par le bot, pas en ajouter d'autres."""
+    reagir = A.DROITS["ajouter des réactions"]
+    return [{"id": serveur, "type": 0, "deny": str(A.ECRIRE | reagir)}, {"id": bot, "type": 1, "allow": str(A.VOIR | A.ECRIRE | reagir)}]
+
+
+def verrouiller_jeu(A, V, salon, serveur, bot, jeton):
+    """Applique ces droits a un salon deja cree. Discord peut le refuser au bot : le salon est alors refait, s'il ne contient que ses messages."""
+    if any(o["id"] == serveur and int(o.get("deny", 0)) & A.DROITS["ajouter des réactions"] for o in salon.get("permission_overwrites", [])):
+        return
+    droits = droits_jeu(A, serveur, bot)
+    try:
+        A.appel_bot("PATCH", f"/channels/{salon['id']}", jeton, {"permission_overwrites": droits})
+        return
+    except A.ErreurSource as e:
+        if str(e) != "code 403":
+            raise
+    if V.get("prono") and not V["prono"].get("fini"):
+        return  # partie en cours : on attend le resultat
+    if any(m["author"]["id"] != bot for m in A.appel_bot("GET", f"/channels/{salon['id']}/messages?limit=100", jeton)):
+        print("Salon pronostics non verrouillé : quelqu'un d'autre que le bot y a écrit.")
+        return
+    nouveau = A.appel_bot("POST", f"/guilds/{serveur}/channels", jeton, {
+        "name": salon["name"], "type": 0, "parent_id": salon.get("parent_id") or V["categorie"], "permission_overwrites": droits,
+        **({"position": salon["position"]} if "position" in salon else {})})["id"]
+    V["salons"]["pronostics"] = nouveau
+    A.appel_bot("DELETE", f"/channels/{salon['id']}", jeton)
+
+
 def installer(A, prive, V, serveur, bot, actifs, jeton):
     """Cree les salons manquants, reconnait ceux qui existent."""
     existants = {c["id"]: c for c in A.appel_bot("GET", f"/guilds/{serveur}/channels", jeton)}
@@ -535,11 +568,17 @@ def installer(A, prive, V, serveur, bot, actifs, jeton):
             V["salons"][cle] = trouver(0, motif)
             if not V["salons"][cle]:
                 V["salons"][cle] = A.appel_bot("POST", f"/guilds/{serveur}/channels", jeton, {
-                    "name": nom, "type": 0, "parent_id": V["categorie"], "permission_overwrites": [] if libre else A.lecture_seule(serveur, bot)})["id"]
+                    "name": nom, "type": 0, "parent_id": V["categorie"], "permission_overwrites": [] if libre else droits_jeu(A, serveur, bot) if cle == "pronostics" else A.lecture_seule(serveur, bot)})["id"]
                 if libre:
                     A.envoyer(A.adresse_salon(V["salons"][cle]), {"embeds": [{"title": "💬 Bienvenue !", "color": BLEU, "description":
                               "Ici, tout le monde peut écrire : présente-toi, commente une alerte, pose tes questions.\n\n"
                               "Merci de ne pas pousser les autres à acheter ou à vendre, et de ne jamais partager tes mots de passe ni tes comptes."}]})
+    jeu = V["salons"].get("pronostics")
+    if jeu in existants:
+        try:
+            verrouiller_jeu(A, V, existants[jeu], serveur, bot, jeton)
+        except (A.ErreurSource, KeyError, TypeError) as e:
+            print(f"Salon pronostics non verrouillé ({e}) : nouvel essai au prochain passage.")
 
 
 def bloc_plan(prive, V):
@@ -613,6 +652,7 @@ def animer(A, etat, prive, config, cours, marche, infos, salon_suivi, jeton, cle
         message = A.envoyer_blocs(A.adresse_salon(salon), [({**bloc, "title": "EXEMPLE : " + bloc["title"]}, image)])
         if message:
             prive.setdefault("exemples", []).append([message["channel_id"], message["id"]])
+        return message
 
     def briefing():
         salon = salons["briefing"]
@@ -640,7 +680,9 @@ def animer(A, etat, prive, config, cours, marche, infos, salon_suivi, jeton, cle
     def jeu():
         if essai and cours:
             s = next(s for s in noms if s in cours)
-            exemple(salons["pronostics"], bloc_question(noms[s], s, cours[s]))
+            message = exemple(salons["pronostics"], bloc_question(noms[s], s, cours[s]))
+            if message:
+                A.poser(salons["pronostics"], message["id"], [HAUT, BAS], jeton)
         pronostics(A, V, salons["pronostics"], cours, noms, ny, jeton)
 
     def rappels():
