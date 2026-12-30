@@ -48,6 +48,13 @@
    "sens": "baisse",
    "titre": "Coinbase signale une faille : 87,5 millions de dollars retirés par un attaquant le jour de Noël",
    "ts": 1798633243
+  },
+  {
+   "note": 7.0,
+   "s": "NVDA",
+   "sens": "hausse",
+   "titre": "SpaceX est le plus grand client unique de Nvidia selon David Faber, un acheteur qui fait osciller les estimations",
+   "ts": 1798640446
   }
  ],
  "cours": {},
@@ -463,6 +470,29 @@
    ],
    "titre": "Stellantis to sell US battery JV stake to Samsung SDI for $812 million - Reuters",
    "ts": 1798634442
+  },
+  {
+   "categorie": "Actualité de l'entreprise",
+   "cible": "NVDA",
+   "force": 2,
+   "id": "40837a984bf42fad",
+   "mots": [
+    "buyer",
+    "customer",
+    "david",
+    "estimates",
+    "faber",
+    "largest",
+    "now",
+    "nvidia",
+    "one",
+    "per",
+    "single",
+    "spacex",
+    "swings"
+   ],
+   "titre": "SpaceX Is “the Largest Single Customer of NVIDIA,” per David Faber. One Buyer Now Swings Nvidia’s Estimates",
+   "ts": 1798640446
   }
  ],
  "jugees": {
@@ -470,29 +500,37 @@
   "045b0b1d3f71e84b": 1798590043,
   "0695893525d3aafa": 1798597243,
   "0800a31bebbef794": 1798604440,
+  "08abe00ef5f5d1ba": 1798640446,
   "0c50c14c8a54f4dd": 1798584368,
   "0f1587d141f12191": 1798584368,
   "0f5304a64a4f950c": 1798630260,
   "15df032887885d08": 1798623643,
+  "197532db61a81aae": 1798640446,
   "1ae882ba3c334c9a": 1798618843,
   "1daa2ca7ad36b1e3": 1798584368,
   "2067075eb0c16a3d": 1798584368,
   "20f3257fab3206a5": 1798584368,
+  "213c33e44b492978": 1798640446,
+  "26b516cc257a9092": 1798640446,
   "27a1e1ee2233ed76": 1798584368,
   "27b682115c06b819": 1798585443,
   "28d1206dfddc63d7": 1798584368,
   "29e45ca6ef77d39a": 1798604440,
   "2c84dd21b9a808ea": 1798599677,
   "2d45e7059b43419c": 1798588878,
+  "307c16fb7a8e9584": 1798640446,
   "3094eb01203fe9c1": 1798584368,
   "34f07042cedd11e5": 1798625779,
   "3b009bce926ef42c": 1798596065,
   "3ca52dcfb6ad1abd": 1798584368,
   "44d5e4cde7ca02aa": 1798584368,
+  "472d669478edbdbb": 1798640446,
   "49b0ab82aee1922d": 1798584368,
+  "4c6beda9b3c1ff86": 1798640446,
   "4e305ad2ef13e4bf": 1798618843,
   "4ebeae20300a69d3": 1798596065,
   "50209c78652898e9": 1798609244,
+  "5193f7c8e8faef39": 1798640446,
   "5760097b8e8bf325": 1798584368,
   "57de100fcde1e256": 1798633243,
   "5b0bc6601549a3d5": 1798584368,
@@ -501,8 +539,12 @@
   "6122284fc6cb89f6": 1798611585,
   "63087fab0e8ed90f": 1798584368,
   "647e91d598948d86": 1798590043,
+  "67400379fe7cc960": 1798640446,
+  "68e419d684ed5af3": 1798640446,
   "6b6f6d22e6add514": 1798600245,
+  "77d19bec3c5fa68b": 1798640446,
   "7afa77b38330d16d": 1798633243,
+  "7be5f992d224c69f": 1798640446,
   "7cb969bcc547d16e": 1798611048,
   "7dd46641d76832ac": 1798626041,
   "8124ebe6aa2c29b6": 1798584368,
@@ -541,11 +583,16 @@
   "d300db93ba5592a2": 1798590043,
   "d301e98e9721a622": 1798604440,
   "da4c0a0cc303aba8": 1798584368,
+  "dbaf20a59289ad29": 1798640446,
+  "dc364b2bda5d5dbe": 1798640446,
   "dcd64639a901efa8": 1798590043,
   "e09d7bf73bfb5f2d": 1798584368,
   "e56dc6b76fb4e66e": 1798602054,
   "eab887089cf3a015": 1798627845,
   "eb5e41059f7e46b7": 1798618843,
+  "eb681b525e980264": 1798640446,
+  "f01fafc201eaac49": 1798640446,
+  "f1995816961b15ab": 1798640446,
   "f6be10398150998a": 1798633243,
   "f859baad0a39cedc": 1798633243,
   "f8cf5fa841cd201f": 1798634442,
@@ -1732,5 +1779,13 @@
   }
  },
  "pannes_ia": 0,
- "suivis": []
+ "suivis": [
+  {
+   "objectif": 9.3,
+   "perte": 4.6,
+   "s": "NVDA",
+   "titre": "SpaceX est le plus grand client unique de Nvidia selon David Faber, un acheteur qui fait osciller les estimations",
+   "ts": 1798640446
+  }
+ ]
 }
