@@ -912,6 +912,14 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
                   {"name": "Maintenant", "value": f"{nombre2(q['c'])} $", "inline": True},
                   {"name": "Dans ton sens", "value": f"**{mesure}**", "inline": True}]
     if evenement == "entree":
+        if gain is not None:
+            cases = ["▱"] * 13
+            cases[max(0, min(12, round((gain + x["perte"]) / (x["perte"] + x["objectif"]) * 12)))] = "🔵"
+            suivi = f"🛑 {''.join(cases)} 🎯"
+            if "haut" in x:
+                suivi += f"\nMeilleur moment : {x['haut']:+.2f} %   Pire moment : {x['bas']:+.2f} %".replace(".", ",")
+            suivi += f"\n🔄 Mis à jour <t:{int(maintenant)}:R>, cours {q.get('moment', '')}"
+            champs.append({"name": "📍 Où en est ta position", "value": suivi, "inline": False})
         champs.append({"name": "Tu sors ?", "value": f"Clique sur {SORTIE} sous ce message.", "inline": False})
     bloc = {"author": {"name": f"{nom} ({s}) {SENS[x['sens']]}"}, "title": titres[evenement], "description": texte,
             "color": BLEU if not gain else VERT if gain > 0 else ROUGE, "fields": champs,
@@ -972,6 +980,19 @@ def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, sa
         x["vus"].append(evenement)
     if "prix" in x and cours.get(x["s"]):
         x["dernier"] = gain_position(x, cours[x["s"]])
+
+
+def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
+    """Modifie la carte « Je suis rentre » sur place : Discord n'envoie pas de notification pour ca."""
+    q = cours.get(x["s"])
+    if not x.get("carte") or "prix" not in x or not q or not q.get("c") or q["t"] <= x.get("maj", 0):
+        return
+    gain = gain_position(x, q)
+    x["haut"], x["bas"] = max(x.get("haut", 0), gain), min(x.get("bas", 0), gain)
+    salon, message = x["carte"]
+    adresse = (adresse_salon(salon) if salon == x.get("salon") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
+    if envoyer_blocs(adresse, [bloc_position(x, "entree", nom, cours, config, niveaux, maintenant)], "PATCH"):
+        x["maj"] = q["t"]
 
 
 def signaler_tenues(resultat, symboles, prive):
@@ -1081,7 +1102,7 @@ def bilan_hebdo(etat, maintenant):
             "description": f"**{verdict}**\nÀ pile ou face, on aurait environ 50 %. Frais et écart achat-vente non comptés."}
 
 
-def envoyer_blocs(webhook, blocs):
+def envoyer_blocs(webhook, blocs, methode="POST"):
     """blocs : liste de (embed, png ou None)."""
     embeds, fichiers = [], []
     for bloc, image in blocs:
@@ -1090,10 +1111,13 @@ def envoyer_blocs(webhook, blocs):
             bloc = {**bloc, "image": {"url": f"attachment://{nom}"}}
             fichiers.append((nom, image))
         embeds.append(bloc)
-    return envoyer(webhook, {"embeds": embeds}, fichiers)
+    contenu = {"embeds": embeds}
+    if methode == "PATCH":  # l'ancienne image est remplacee par la nouvelle
+        contenu["attachments"] = [{"id": i, "filename": nom} for i, (nom, _) in enumerate(fichiers)]
+    return envoyer(webhook, contenu, fichiers, methode)
 
 
-def envoyer(webhook, contenu, fichiers=()):
+def envoyer(webhook, contenu, fichiers=(), methode="POST"):
     corps = json.dumps({**contenu, "allowed_mentions": {"parse": []}}).encode()
     type_corps = "application/json"
     if fichiers:
@@ -1112,7 +1136,7 @@ def envoyer(webhook, contenu, fichiers=()):
     if par_bot:
         entetes = {"User-Agent": "DiscordBot (https://github.com, 1.0)", "Authorization": f"Bot {os.environ['DISCORD_BOT_TOKEN'].strip()}"}
     for _ in range(4):
-        requete = urllib.request.Request(adresse, data=corps, method="POST",
+        requete = urllib.request.Request(adresse, data=corps, method=methode,
                                          headers={"Content-Type": type_corps, **entetes})
         try:
             with urllib.request.urlopen(requete, timeout=60) as reponse:
@@ -1311,7 +1335,7 @@ def main():
     niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n and "atr" in n}
     bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
     if cle_12:
-        voulus = list(dict.fromkeys([x["s"] for x, _ in positions] + [s for symboles, *_ in a_envoyer for s in symboles]))
+        voulus = list(dict.fromkeys([x["s"] for x, _ in positions] + [x["s"] for x in prive["positions"] if cours.get(x["s"], {}).get("t", 0) > x.get("maj", 0)] + [s for symboles, *_ in a_envoyer for s in symboles]))
         if manuel or premiere_fois:
             voulus.append(config["entreprises"][0]["symbole"])
         bilan_niveaux = "Supports et résistances : OK"
@@ -1361,6 +1385,11 @@ def main():
     if not echec:
         for x, evenement in positions:
             traiter_position(prive, x, evenement, noms[x["s"]], cours, config, niveaux, infos, salon_suivi, jeton, maintenant)
+
+        nouvelles = [x for x, e in positions if e == "entree"]
+        for x in prive["positions"]:
+            if not any(x is y for y in nouvelles):
+                actualiser_carte(x, noms[x["s"]], cours, config, niveaux, salon_suivi, maintenant)
 
     # Un message par alerte ; elle n'est memorisee que si Discord l'a acceptee.
     for _, creer, memoriser, destinations, a_cocher in a_envoyer:
