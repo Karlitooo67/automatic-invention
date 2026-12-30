@@ -35,6 +35,9 @@ API_DISCORD = os.environ.get("DISCORD_API", "https://discord.com/api/v10")
 MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
 VERT, ROUGE, JAUNE, BLEU, GRIS = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5, 0x80848E
+# horizon -> (libelle, elargissement des seuils, plafond du seuil de perte en %, duree affichee, jours avant mesure)
+HORIZONS = {"court": ("court terme", 1, 8, "7 jours max", 1), "moyen": ("moyen terme", 3, 20, "quelques semaines à quelques mois", 30),
+            "long": ("long terme", 6, 35, "plusieurs années", 180)}
 AGE_ANCIEN = 45        # minutes : au-dela, une nouvelle va dans le salon « info tardive »
 MAX_ARTICLES_IA = 25   # par passage
 AGENT = "AlertesActu/1.0 (usage personnel)"
@@ -264,8 +267,11 @@ Articles (JSON) :
 
 Réponds uniquement par un tableau JSON, un objet par article :
 [{{"n": 0, "note": 0, "titre_fr": "titre traduit en français simple", "raison": "une ou deux phrases simples en français : \
-ce qui se passe et pourquoi cela peut faire bouger le cours, sans conseil d'achat ni de vente", "actions": {{"SYMBOLE": "hausse"}}}}]
+ce qui se passe et pourquoi cela peut faire bouger le cours, sans conseil d'achat ni de vente", "horizon": "court", "actions": {{"SYMBOLE": "hausse"}}}}]
 Le champ "raison" est obligatoire pour toute note de 6 ou plus.
+Dans "horizon", dis combien de temps la nouvelle devrait compter : "court" (réaction de quelques heures à quelques jours), \
+"moyen" (elle change les résultats des prochains trimestres) ou "long" (elle change durablement le métier de l'entreprise, \
+sur plusieurs années). En cas de doute, réponds "court" : "moyen" et surtout "long" doivent rester rares.
 Dans "actions", mets seulement les actions suivies vraiment concernées, avec l'effet probable de la nouvelle sur leur cours : \
 "hausse", "baisse", ou "incertain" si l'effet n'est pas évident, si la nouvelle semble déjà intégrée au cours ou si elle joue \
 dans les deux sens. N'hésite pas à répondre "incertain"."""
@@ -373,7 +379,8 @@ def trier_par_ia(cle, candidates, etat, config, maintenant, tester):
             actions = {}
         effets = {x: e for x, e in actions.items() if x in symboles}
         concernes = list(effets) or al["concernes"]
-        al = {**al, "concernes": concernes, "effets": effets, "force": 3 if v["note"] >= 9 else 2, "note": v["note"],
+        al = {**al, "concernes": concernes, "effets": effets,
+              "horizon": v.get("horizon") if v.get("horizon") in HORIZONS else "court", "force": 3 if v["note"] >= 9 else 2, "note": v["note"],
               "titre_fr": texte_ia(v.get("titre_fr"), 300), "raison": texte_ia(v.get("raison"), 600) or "L'IA n'a pas donné d'explication : ouvre l'article pour vérifier."}
         if not al["cible"].startswith("theme:"):
             al["nom"] = ", ".join(f"{symboles[x]['nom']} ({x})" for x in concernes[:3])
@@ -578,7 +585,10 @@ def bloc_actu(alerte, cours, config, niveaux):
     if "note" in alerte:
         champs.append({"name": "🔥 Importance", "value": jauge(alerte["note"]), "inline": True})
     champs.append({"name": "🕒 Publié", "value": f"<t:{int(a['date'])}:R>", "inline": True})
-    age = (time.time() - a["date"]) / 60
+    horizon = alerte.get("horizon", "court")
+    age = (time.time() - a["date"]) / 60 if horizon == "court" else 0  # plus loin, un retard d'une heure ne change rien
+    if horizon != "court":
+        champs.append({"name": "🗓️ Horizon", "value": f"{HORIZONS[horizon][0].capitalize()} : {HORIZONS[horizon][3]}", "inline": True})
     if age > AGE_ANCIEN:
         champs.append({"name": "⏳ Nouvelle déjà ancienne", "inline": False, "value":
                        f"Elle avait {f'{age // 60:.0f} h {age % 60:02.0f}' if age >= 60 else f'{age:.0f} min'} quand cette alerte est partie : "
@@ -587,13 +597,13 @@ def bloc_actu(alerte, cours, config, niveaux):
     if favorables:
         lignes = []
         for s in favorables:
-            perte, objectif = regles_sortie(niveaux.get(s), cours.get(s), config)
+            perte, objectif = regles_sortie(niveaux.get(s), cours.get(s), config, horizon)
             lignes.append(f"**{s}** : objectif +{objectif:g} %, seuil de perte -{perte:g} %".replace(".", ","))
-        champs.append({"name": f"📏 Repères de suivi ({config.get('duree_max_jours', 7)} jours max)",
+        champs.append({"name": f"📏 Repères de suivi ({HORIZONS[horizon][3]})",
                        "value": "\n".join(lignes)[:1024], "inline": False})
     bloc = {"author": {"name": f"{'ALERTE MAJEURE' if alerte['force'] == 3 else 'ALERTE'} · {alerte['nom']}"[:256]},
             "title": (alerte.get("titre_fr") or a["titre"])[:256], "fields": champs,
-            "color": GRIS if (time.time() - a["date"]) / 60 > AGE_ANCIEN else couleur_effet(effets) if effets else JAUNE,
+            "color": GRIS if age > AGE_ANCIEN else couleur_effet(effets) if effets else JAUNE,
             "footer": {"text": f"{a['source']} · {alerte['categorie']} · Avis d'une IA, pas un conseil d'achat"[:2000] if effets
                        else f"{a['source']} · {alerte['categorie']}"[:2000]}}
     if a["lien"].startswith(("http://", "https://")):
@@ -613,16 +623,18 @@ def noter_avis(etat, alerte, maintenant):
     """Enregistre les avis tranches de l'IA (hausse ou baisse) d'une alerte envoyee."""
     for s, effet in (alerte.get("effets") or {}).items():
         if effet in ("hausse", "baisse"):
-            etat["avis"].append({"s": s, "sens": effet, "note": alerte["note"], "ts": int(maintenant),
+            etat["avis"].append({"s": s, "sens": effet, "note": alerte["note"], "h": alerte.get("horizon", "court"), "ts": int(maintenant),
                                  "titre": alerte.get("titre_fr") or alerte["article"]["titre"][:200]})
 
 
-def regles_sortie(niveau, cours, config):
+def regles_sortie(niveau, cours, config, horizon="court"):
     """(seuil de perte, objectif) en %, d'apres l'amplitude quotidienne habituelle de l'action."""
     if niveau and cours and cours.get("c"):
-        perte = min(8, max(1, niveau["atr"] / cours["c"] * 100))
+        perte = max(1, niveau["atr"] / cours["c"] * 100)
     else:
         perte = 2.5
+    _, facteur, plafond, _, _ = HORIZONS[horizon]
+    perte = min(plafond, perte * facteur)
     return round(perte, 1), round(perte * config.get("ratio_objectif", 2), 1)
 
 
@@ -630,7 +642,7 @@ def ouvrir_suivis(etat, alerte, cours, niveaux, config, maintenant):
     """Suivi fictif des avis favorables ; un avis defavorable demande la sortie du suivi en cours."""
     for s, effet in (alerte.get("effets") or {}).items():
         ouvert = next((x for x in etat["suivis"] if x["s"] == s and "gain" not in x), None)
-        if effet == "hausse" and not ouvert:
+        if effet == "hausse" and not ouvert and alerte.get("horizon", "court") == "court":
             perte, objectif = regles_sortie(niveaux.get(s), cours.get(s), config)
             etat["suivis"].append({"s": s, "ts": int(maintenant), "perte": perte, "objectif": objectif,
                                    "titre": (alerte.get("titre_fr") or alerte["article"]["titre"])[:200]})
@@ -840,7 +852,7 @@ def lire_sources(prive, config, adresses, infos, jeton, maintenant):
                         if reactions.get(emoji.replace("\ufe0f", ""), (False, 0))[0] else {})
             except ErreurSource:
                 continue  # relu au prochain passage
-            sources[f"{a['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": a["titre"], "gens": gens}
+            sources[f"{a['id']}|{emoji}"] = {"s": s, "sens": sens, "titre": a["titre"], "gens": gens, "h": a.get("h", "court")}
     prive["alertes"] = gardees[-60:]
     return sources, soucis
 
@@ -874,7 +886,7 @@ def suivre_positions(prive, sources, cours, proprio, jeton, maintenant):
             if any((p["s"], p["sens"], p["u"]) == (s, sens, u)
                    for p in prive["positions"] + [x for x, e in evenements if e == "entree"]):
                 continue  # deja suivie
-            x = {"s": s, "sens": sens, "u": u, "ts": int(maintenant), "source": cle, "titre": source["titre"], "dernier": 0, "vus": []}
+            x = {"s": s, "sens": sens, "u": u, "ts": int(maintenant), "source": cle, "h": source.get("h", "court"), "titre": source["titre"], "dernier": 0, "vus": []}
             q = cours.get(s)
             if q and q.get("c") and maintenant - q["t"] <= 1800:
                 x.update(prix=q["c"], t0=q["t"])
@@ -925,7 +937,7 @@ def quand(ts):
 def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
     s, q = x["s"], cours.get(x["s"])
     if "perte" not in x:
-        x["perte"], x["objectif"] = regles_sortie(niveaux.get(s), q, config)
+        x["perte"], x["objectif"] = regles_sortie(niveaux.get(s), q, config, x.get("h", "court"))
     gain = gain_position(x, q) if "prix" in x and q and q.get("c") else None
     mesure = f"{gain:+.2f} %".replace(".", ",") if gain is not None else ""
     bornes = f"🎯 Objectif +{x['objectif']:g} %   🛑 Seuil de perte -{x['perte']:g} %".replace(".", ",")
@@ -956,7 +968,8 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
             suivi += f"\n🔄 Mis à jour <t:{int(maintenant)}:R>, cours {q.get('moment', '')}"
             champs.append({"name": "📍 Où en est ta position", "value": suivi, "inline": False})
         champs.append({"name": "Tu sors ?", "value": f"Clique sur {SORTIE} sous ce message.", "inline": False})
-    bloc = {"author": {"name": f"{nom} ({s}) {SENS[x['sens']]}"}, "title": titres[evenement], "description": texte,
+    bloc = {"author": {"name": f"{'⚠️ DÉRIVÉ, RISQUE ÉLEVÉ · ' if x['sens'] == 'baisse' else ''}{nom} ({s}) {SENS[x['sens']]}"
+                               + (f" · {HORIZONS[x['h']][0]}" if x.get("h", "court") != "court" else "")}, "title": titres[evenement], "description": texte,
             "color": BLEU if not gain else VERT if gain > 0 else ROUGE, "fields": champs,
             "footer": {"text": "Prix relevés par le programme, pas ton vrai prix d'achat. Pas un conseil."}}
     if evenement in ("depart", "fin"):
@@ -1001,30 +1014,88 @@ def creer_salon(prive, x, nom, infos, infos_suivi, proprio, jeton):
         parent = appel_bot("GET", f"/channels/{infos_suivi['salon']}", jeton).get("parent_id")
     else:
         parent = espace_membre(prive, x["u"], infos, infos_suivi["serveur"], jeton)["categorie"]
-    nom_salon = ("📈-" if x["sens"] == "hausse" else "📉-") + re.sub(r"[^\w]+", "-", nom.split(" (")[0].lower()).strip("-")
+    nom_salon = ("📈-" if x["sens"] == "hausse" else "⚠️-dérivé-") + re.sub(r"[^\w]+", "-", nom.split(" (")[0].lower()).strip("-")
+    x["marque"] = True
     return salon_prive(nom_salon, 0, parent, x["u"], infos, infos_suivi["serveur"], jeton)
 
 
-def salon_anciennes(prive, voisin, jeton):
-    """Salon « info tardive » : celui de l'utilisateur s'il existe, sinon cree par le bot. Renvoie son adresse."""
-    if prive.get("ancien"):
-        try:
-            appel_bot("GET", f"/channels/{prive['ancien']}", jeton)
-            return adresse_salon(prive["ancien"])
-        except ErreurSource as e:
-            if str(e) != "code 404":
-                raise
-    existants = appel_bot("GET", f"/guilds/{voisin['serveur']}/channels", jeton)
-    prive["ancien"] = next((c["id"] for c in existants if c.get("type") == 0 and "tardive" in c.get("name", "").lower()), None)
-    if not prive["ancien"]:
-        parent = appel_bot("GET", f"/channels/{voisin['salon']}", jeton).get("parent_id")
-        prive["ancien"] = appel_bot("POST", f"/guilds/{voisin['serveur']}/channels", jeton, {
-            "name": "⏳-info-tardive", "type": 0, **({"parent_id": parent} if parent else {})})["id"]
-    envoyer(adresse_salon(prive["ancien"]), {"embeds": [{
-        "title": "⏳ Infos tardives", "color": GRIS, "description":
-        f"Ici arrivent les nouvelles importantes reçues plus de {AGE_ANCIEN} minutes après leur publication. Le marché a sans doute déjà "
-        "réagi : c'est pour information.\n\nAstuce : mets ce salon en sourdine."}]})
-    return adresse_salon(prive["ancien"])
+SALONS_COMMUNS = {
+    # cle : (nom a reconnaitre, nom si le bot le cree, message d'accueil)
+    "ancien": (r"tardive", "⏳-info-tardive", {"title": "⏳ Infos tardives", "color": GRIS, "description":
+        f"Ici arrivent les nouvelles importantes reçues plus de {AGE_ANCIEN} minutes après leur publication. Le marché a sans doute "
+        "déjà réagi : c'est pour information.\n\nAstuce : mets ce salon en sourdine."}),
+    "moyen": (r"moyen.?terme", "📈-hausse-moyen-terme", {"title": "🗓️ Hausse, moyen terme", "color": VERT, "description":
+        "Ici arrivent les nouvelles favorables qui peuvent changer les résultats des prochains trimestres. "
+        "Horizon : quelques semaines à quelques mois. Les seuils sont plus larges, car le cours a le temps de bouger dans les deux sens."}),
+    "long": (r"long.?terme", "📈-hausse-long-terme", {"title": "🏛️ Hausse, long terme", "color": VERT, "description":
+        "Ici arrivent les rares nouvelles qui changent durablement une entreprise, et chaque semaine un tableau de la solidité "
+        "des entreprises suivies. Horizon : plusieurs années."}),
+    "guide": (r"lis.?moi", "📖-lis-moi", {"title": "📖 Comment lire ce serveur", "color": BLEU, "description":
+        "Un programme lit l'actualité, une IA garde ce qui compte, et les alertes arrivent ici.", "fields": [
+            {"name": "🎨 La couleur de la bande", "value": "🟢 plutôt favorable · 🔴 plutôt défavorable · 🟡 incertain · ⚪ nouvelle déjà ancienne", "inline": False},
+            {"name": "🔥 La jauge", "value": "L'importance de la nouvelle selon l'IA, sur 10. En dessous de 7, rien n'est envoyé.", "inline": False},
+            {"name": "🗓️ Les horizons", "value": "**Court terme** : quelques jours. **Moyen terme** : quelques mois. **Long terme** : plusieurs années.", "inline": False},
+            {"name": "⚠️ Les alertes à la baisse", "value": "Parier à la baisse passe par des **produits dérivés** avec effet de levier. "
+             "Ils peuvent tomber à zéro très vite : tu peux perdre **toute ta mise**. Si tu débutes, regarde sans y toucher.", "inline": False},
+            {"name": "✅ Cocher une action", "value": "Clique sur l'emoji sous l'alerte : un espace privé se crée pour suivre ta position. "
+             "Seuls toi et les administrateurs du serveur le voient. Pour arrêter, clique sur ❌ dans cet espace.", "inline": False},
+            {"name": "🧭 À retenir", "value": "Ce sont des avis automatiques, qui peuvent être faux ou en retard. Ce ne sont pas des conseils "
+             "en investissement. N'engage que l'argent que tu peux perdre.", "inline": False}]}),
+}
+
+
+def salon_commun(cle, prive, voisin, existants, jeton):
+    """Salon reconnu par son nom, sinon cree par le bot a cote du salon hausse. Renvoie son adresse."""
+    motif, nom, accueil = SALONS_COMMUNS[cle]
+    connus = {c["id"]: c for c in existants}
+    if prive.get(cle) not in connus:
+        prive[cle] = next((c["id"] for c in existants if c.get("type") == 0 and re.search(motif, c.get("name", ""), re.I)), None)
+        if not prive[cle]:
+            parent = connus.get(voisin["salon"], {}).get("parent_id")
+            place = {"position": 0} if cle == "guide" else {"parent_id": parent} if parent else {}
+            prive[cle] = appel_bot("POST", f"/guilds/{voisin['serveur']}/channels", jeton, {"name": nom, "type": 0, **place})["id"]
+        envoyer(adresse_salon(prive[cle]), {"embeds": [accueil]})
+    return adresse_salon(prive[cle])
+
+
+def fiche_solidite(m):
+    """5 criteres simples sur les comptes de l'entreprise. Un chiffre absent n'est pas compte."""
+    def lire(*noms):
+        return next((m[n] for n in noms if isinstance(m.get(n), (int, float))), None)
+    criteres = [("ventes", lire("revenueGrowth5Y"), lambda v: v >= 5, "{:+.0f} %/an"),
+                ("bénéfices", lire("epsGrowth5Y"), lambda v: v >= 5, "{:+.0f} %/an"),
+                ("marge", lire("netProfitMarginTTM", "netProfitMarginAnnual"), lambda v: v >= 10, "{:.0f} %"),
+                ("rentabilité", lire("roeTTM", "roeRfy"), lambda v: v >= 15, "{:.0f} %"),
+                ("dette/fonds propres", lire("totalDebt/totalEquityQuarterly", "totalDebt/totalEquityAnnual"), lambda v: v <= 1, "{:.1f}")]
+    connus = [(n, v, ok(v), f) for n, v, ok, f in criteres if v is not None]
+    prix, an = lire("peTTM", "peBasicExclExtraTTM"), lire("52WeekPriceReturnDaily")
+    ligne = " · ".join(f"{'✅' if ok else '❌'} {n} {f.format(v)}" for n, v, ok, f in connus)
+    suite = ([f"prix : {prix:.0f} fois les bénéfices"] if prix and prix > 0 else ["prix : pas de bénéfice"]) + ([f"1 an : {an:+.0f} %"] if an is not None else [])
+    return sum(c[2] for c in connus), len(connus), (ligne + "\n" + " · ".join(suite)).replace(".", ",")
+
+
+def bloc_solidite(fiches, noms):
+    """fiches : {symbole: donnees Finnhub}"""
+    lignes = [(s, *fiche_solidite(m)) for s, m in fiches.items()]
+    lignes = sorted((l for l in lignes if l[2] >= 3), key=lambda l: (-l[1] / l[2], -l[2], l[0]))
+    return {"title": "🏛️ Solidité des entreprises suivies", "color": BLEU, "description":
+            "Un tableau de faits, pas une liste d'achats. **Une entreprise solide peut être déjà trop chère**, et le passé ne garantit rien. "
+            "La dette n'a pas le même sens pour une banque.\nCritères : ventes et bénéfices en hausse d'au moins 5 % par an sur 5 ans, "
+            "marge ≥ 10 %, rentabilité ≥ 15 %, dette ≤ 1 fois les fonds propres.",
+            "fields": [{"name": f"{noms[s]} · {bons}/{total}", "value": texte[:250], "inline": False} for s, bons, total, texte in lignes[:20]],
+            "footer": {"text": "Source : Finnhub. Mis à jour chaque week-end. Pas un conseil d'achat."}}
+
+
+def marquer_derives(prive, jeton):
+    """Renomme une seule fois les salons de derives crees avant l'avertissement."""
+    for x in prive["positions"]:
+        if x["sens"] == "baisse" and x.get("salon") and not x.get("marque"):
+            x["marque"] = True
+            try:
+                nom = appel_bot("GET", f"/channels/{x['salon']}", jeton)["name"]
+                appel_bot("PATCH", f"/channels/{x['salon']}", jeton, {"name": "⚠️-dérivé-" + re.sub(r"^\W+", "", nom)})
+            except (ErreurSource, KeyError) as e:
+                print(f"Salon non renommé ({e})")
 
 
 def sommaire(prive, x, salon_suivi, proprio):
@@ -1133,7 +1204,7 @@ def suivre_avis(etat, cours, marche, maintenant):
     """Releve les prix : depart = premier cours cote APRES l'alerte, puis 1 heure et 1 jour plus tard."""
     for a in etat["avis"]:
         q = cours.get(a["s"])
-        if not q or not q.get("c") or "j1" in a:
+        if not q or not q.get("c") or "j1" in a or "fin" in a:
             continue
         if "prix" not in a:
             if q["t"] > a["ts"]:
@@ -1141,6 +1212,10 @@ def suivre_avis(etat, cours, marche, maintenant):
             continue
         ecoule = q["t"] - a["t0"]
         gain = round((q["c"] / a["prix"] - 1) * 100 * (1 if a["sens"] == "hausse" else -1), 2)
+        if a.get("h", "court") != "court":
+            if ecoule >= HORIZONS[a["h"]][4] * 86400:
+                a["fin"] = gain
+            continue
         if "h1" not in a and ecoule >= 3600:
             a["h1"] = gain if ecoule < 2 * 3600 else None  # Bourse fermee entre-temps : mesure abandonnee
         if ecoule >= 23.5 * 3600:
@@ -1149,7 +1224,7 @@ def suivre_avis(etat, cours, marche, maintenant):
                 m = (marche["c"] / a["marche"] - 1) * 100 * (1 if a["sens"] == "hausse" else -1)
                 a["j1_marche"] = round(gain - m, 2)
     # Sans aucun cours pendant 10 jours, l'avis n'est pas mesurable.
-    etat["avis"] = [a for a in etat["avis"] if "j1" in a or maintenant - a["ts"] < 10 * 86400][-2000:]
+    etat["avis"] = [a for a in etat["avis"] if "j1" in a or "fin" in a or maintenant - a["ts"] < (10 if a.get("h", "court") == "court" else 200) * 86400][-2000:]
 
 
 def taux(avis, cle):
@@ -1180,6 +1255,11 @@ def bilan_hebdo(etat, maintenant):
     if gains:
         champs.append({"name": f"Suivis fictifs terminés : {len(gains)}", "inline": False, "value":
                        f"**{100 * sum(g > 0 for g in gains) / len(gains):.0f} %** gagnants, {nombre(sum(gains) / len(gains), True)} % en moyenne"})
+    lointains = [a for a in tous if a.get("h", "court") != "court"]
+    if lointains:
+        champs.append({"name": "Moyen et long terme", "inline": False, "value": "\n".join(
+            ligne_taux(f"{HORIZONS[h][0].capitalize()}, après {HORIZONS[h][4]} jours", [a for a in lointains if a["h"] == h], "fin")
+            for h in ("moyen", "long"))})
     mesures = sorted((a for a in semaine if a.get("j1") is not None), key=lambda a: a["j1"])
     if mesures:
         choix = [("✅ Meilleur", mesures[-1])] + ([("❌ Pire", mesures[0])] if len(mesures) > 1 else [])
@@ -1350,6 +1430,7 @@ def main():
     print(bilan_ia)
     # Listes a cocher : lues avant les alertes, pour savoir quelles actions sont detenues
     bilan_positions, positions, contraires, infos, ancien = "Absent (secret DISCORD_BOT_TOKEN)", [], [], {"salons": {}}, None
+    communs = {}
     if jeton:
         adresses = {"hausse": webhook, "baisse": salon_vente}
         try:
@@ -1362,11 +1443,16 @@ def main():
                 positions = suivre_positions(prive, sources, cours, infos["proprio"], jeton, maintenant)
                 soucis += soucis_listes
             if webhook in infos["salons"]:
+                voisin = infos["salons"][webhook]
                 try:
-                    ancien = salon_anciennes(prive, infos["salons"][webhook], jeton)
-                    infos["salons"][ancien] = {"salon": prive["ancien"], "serveur": infos["salons"][webhook]["serveur"]}
+                    existants = appel_bot("GET", f"/guilds/{voisin['serveur']}/channels", jeton)
+                    for nom_salon in SALONS_COMMUNS:
+                        communs[nom_salon] = salon_commun(nom_salon, prive, voisin, existants, jeton)
+                        infos["salons"][communs[nom_salon]] = {"salon": prive[nom_salon], "serveur": voisin["serveur"]}
+                    marquer_derives(prive, jeton)
                 except ErreurSource as e:
-                    soucis.append(f"salon info tardive inutilisable ({e})")
+                    soucis.append(f"salons communs incomplets ({e})")
+                ancien = communs.get("ancien")
             bilan_positions = "Bot connecté" if not soucis else (
                 "⚠️ " + " ; ".join(soucis) + f"\n👉 [Clique ici pour ajouter le bot avec les bons droits]({infos['invitation']}), "
                 "puis choisis ton serveur.")
@@ -1375,25 +1461,28 @@ def main():
                                "puis remplace le secret DISCORD_BOT_TOKEN." if str(e) == "code 401" else f"⚠️ Bot injoignable ({e})")
         print("Bot : " + ("OK" if bilan_positions == "Bot connecté" else "souci, voir la carte de test sur Discord"))
 
-    def salons(al):
-        """Favorable ou incertain : salon principal. Defavorable : salon vente. Les deux : dans chacun."""
+    def destination(al, sens):
+        """Baisse : salon baisse. Hausse : salon de son horizon. Nouvelle a court terme deja ancienne : info tardive."""
         if al["ancienne"] and ancien:
-            return [ancien]
-        sens = set((al.get("effets") or {}).values())
-        choix = ([webhook] if sens != {"baisse"} else []) + ([salon_vente] if "baisse" in sens else [])
-        return list(dict.fromkeys(choix))
+            return ancien
+        if sens == "baisse":
+            return salon_vente
+        return communs.get(al.get("horizon", "court"), webhook) if sens == "hausse" else webhook
+
+    def salons(al):
+        effets = al.get("effets") or {}
+        return list(dict.fromkeys(destination(al, effets.get(s)) for s in al["concernes"])) or [webhook]
 
     def options(al):
         """Ce qu'on peut cocher sous l'alerte, dans chaque salon."""
         effets, par_salon = al.get("effets") or {}, {}
         for s in al["concernes"]:
-            sens = "baisse" if effets.get(s) == "baisse" else "hausse"
-            par_salon.setdefault(ancien if al["ancienne"] and ancien else salon_vente if sens == "baisse" else webhook, []).append((s, sens))
+            par_salon.setdefault(destination(al, effets.get(s)), []).append((s, "baisse" if effets.get(s) == "baisse" else "hausse"))
         return par_salon
 
     a_envoyer, provisoires = [], list(etat["envoyees"])
     for al in candidates:
-        al["ancienne"] = (maintenant - al["article"]["date"]) / 60 > AGE_ANCIEN
+        al["ancienne"] = al.get("horizon", "court") == "court" and (maintenant - al["article"]["date"]) / 60 > AGE_ANCIEN
         if al["ancienne"] and not ancien and al.get("note", 10) < 8:
             continue  # sans salon dedie, seules les nouvelles anciennes tres importantes passent
         if deja_vu(al, provisoires, maintenant):
@@ -1408,7 +1497,7 @@ def main():
                 contraires.append((x, al, nom))
         a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv),
                           lambda t=trace, al=al: (etat["envoyees"].append(t), al["ancienne"] or (noter_avis(etat, al, maintenant),
-                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant))), salons(al), options(al)))
+                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant))), salons(al), options(al), al.get("horizon", "court")))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
@@ -1432,7 +1521,7 @@ def main():
         a_envoyer.append(([s], lambda niv, s=s, texte=texte: bloc_variation(s, noms[s], texte, cours, config, niv),
                           lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}}),
                           [webhook if sens == "hausse" else salon_vente],
-                          {webhook if sens == "hausse" else salon_vente: [(s, sens)]}))
+                          {webhook if sens == "hausse" else salon_vente: [(s, sens)]}, "court"))
 
     # Achats fictifs : silencieux, ils ne servent qu'au bilan de la semaine
     for x, gain, raison in sorties(etat, cours, config, maintenant):
@@ -1500,7 +1589,7 @@ def main():
                 actualiser_carte(x, noms[x["s"]], cours, config, niveaux, salon_suivi, maintenant)
 
     # Un message par alerte ; elle n'est memorisee que si Discord l'a acceptee.
-    for _, creer, memoriser, destinations, a_cocher in a_envoyer:
+    for _, creer, memoriser, destinations, a_cocher, horizon in a_envoyer:
         if echec:
             break
         bloc, image = creer(niveaux)
@@ -1516,7 +1605,7 @@ def main():
             if i == 0:
                 memoriser()
             if choix:
-                prive["alertes"].append({"salon": message["channel_id"], "id": message["id"], "ts": int(maintenant),
+                prive["alertes"].append({"h": horizon, "salon": message["channel_id"], "id": message["id"], "ts": int(maintenant),
                                          "titre": bloc["title"][:150], "choix": choix})
                 try:
                     poser(message["channel_id"], message["id"], choix, jeton)
@@ -1535,6 +1624,20 @@ def main():
             etat["bilan"] = semaine
         else:
             echec = True
+
+    # Tableau de solidite : tout de suite la premiere fois, puis chaque week-end
+    if not echec and cle and communs.get("long") and (
+            "solidite" not in etat or etat["solidite"] != semaine and (paris.weekday() == 6 or paris.weekday() == 5 and paris.hour >= 10)):
+        fiches = {}
+        for e in config["entreprises"]:
+            m = essayer(f"Comptes {e['symbole']}", lambda: finnhub(f"/stock/metric?symbol={e['symbole']}&metric=all", cle))
+            if isinstance(m, dict) and isinstance(m.get("metric"), dict):
+                fiches[e["symbole"]] = m["metric"]
+        tableau = bloc_solidite(fiches, noms)
+        if tableau["fields"] and envoyer(communs["long"], {"embeds": [tableau]}):
+            etat["solidite"] = semaine
+        else:
+            print("Tableau de solidité non envoyé : nouvel essai au prochain passage.")
 
     if jeton and json.dumps(prive, sort_keys=True) != prive_avant:
         etat["prive"] = chiffrer(json.dumps(prive), jeton)
