@@ -3,16 +3,21 @@
 Aucune bibliotheque a installer. Reglages : config.json.
 Secrets attendus : DISCORD_WEBHOOK (obligatoire), FINNHUB_KEY (actualite par entreprise),
 GEMINI_KEY (tri par IA ; sans elle, tri par mots-cles seulement),
-TWELVE_KEY (historique des cours, pour les supports et resistances).
+TWELVE_KEY (historique des cours, pour les supports et resistances),
+DISCORD_WEBHOOK_VENTE (salon baisse : nouvelles defavorables),
+DISCORD_WEBHOOK_SUIVI (salon suivi : positions cochees),
+DISCORD_BOT_TOKEN (listes a cocher : suivi des actions que l'utilisateur detient).
 """
 import hashlib
 import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -26,6 +31,7 @@ ETAT = DOSSIER / "etat.json"
 FINNHUB = os.environ.get("FINNHUB_URL", "https://finnhub.io/api/v1")
 GEMINI = os.environ.get("GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta/models")
 TWELVE = os.environ.get("TWELVE_URL", "https://api.twelvedata.com")
+API_DISCORD = os.environ.get("DISCORD_API", "https://discord.com/api/v10")
 MAX_NIVEAUX = 8       # limite gratuite de Twelve Data : 8 actions par minute
 MODELES_IA = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]  # le second sert de secours
 VERT, ROUGE, JAUNE, BLEU = 0x0CA30C, 0xD03B3B, 0xFAB219, 0x3987E5
@@ -418,6 +424,7 @@ def calculer_zones(bougies):
     derniers = bougies[-50:]
     return {"zones": [[round(sum(g) / len(g), 2), len(g)] for g in groupes if len(g) >= 2],
             "haut": max(b["h"] for b in bougies), "bas": min(b["b"] for b in bougies),
+            "atr": round(sum(amplitudes) / len(amplitudes), 4),
             "mm50": round(sum(b["c"] for b in derniers) / len(derniers), 2)}
 
 
@@ -553,6 +560,14 @@ def bloc_actu(alerte, cours, config, niveaux):
     if "note" in alerte:
         champs.append({"name": "🔥 Importance", "value": jauge(alerte["note"]), "inline": True})
     champs.append({"name": "🕒 Publié", "value": f"<t:{int(a['date'])}:R>", "inline": True})
+    favorables = [s for s in symboles if (effets or {}).get(s) == "hausse"]
+    if favorables:
+        lignes = []
+        for s in favorables:
+            perte, objectif = regles_sortie(niveaux.get(s), cours.get(s), config)
+            lignes.append(f"**{s}** : objectif +{objectif:g} %, seuil de perte -{perte:g} %".replace(".", ","))
+        champs.append({"name": f"📏 Repères de suivi ({config.get('duree_max_jours', 7)} jours max)",
+                       "value": "\n".join(lignes)[:1024], "inline": False})
     bloc = {"author": {"name": f"{'ALERTE MAJEURE' if alerte['force'] == 3 else 'ALERTE'} · {alerte['nom']}"[:256]},
             "title": (alerte.get("titre_fr") or a["titre"])[:256], "fields": champs,
             "color": couleur_effet(effets) if effets else JAUNE,
@@ -577,6 +592,267 @@ def noter_avis(etat, alerte, maintenant):
         if effet in ("hausse", "baisse"):
             etat["avis"].append({"s": s, "sens": effet, "note": alerte["note"], "ts": int(maintenant),
                                  "titre": alerte.get("titre_fr") or alerte["article"]["titre"][:200]})
+
+
+def regles_sortie(niveau, cours, config):
+    """(seuil de perte, objectif) en %, d'apres l'amplitude quotidienne habituelle de l'action."""
+    if niveau and cours and cours.get("c"):
+        perte = min(8, max(1, niveau["atr"] / cours["c"] * 100))
+    else:
+        perte = 2.5
+    return round(perte, 1), round(perte * config.get("ratio_objectif", 2), 1)
+
+
+def ouvrir_suivis(etat, alerte, cours, niveaux, config, maintenant):
+    """Suivi fictif des avis favorables ; un avis defavorable demande la sortie du suivi en cours."""
+    for s, effet in (alerte.get("effets") or {}).items():
+        ouvert = next((x for x in etat["suivis"] if x["s"] == s and "gain" not in x), None)
+        if effet == "hausse" and not ouvert:
+            perte, objectif = regles_sortie(niveaux.get(s), cours.get(s), config)
+            etat["suivis"].append({"s": s, "ts": int(maintenant), "perte": perte, "objectif": objectif,
+                                   "titre": (alerte.get("titre_fr") or alerte["article"]["titre"])[:200]})
+        elif effet == "baisse" and ouvert:
+            ouvert["alerte_contraire"] = int(maintenant)
+
+
+def sorties(etat, cours, config, maintenant):
+    """Releve les prix de depart, puis renvoie [(suivi, gain, raison)] pour les regles de sortie atteintes."""
+    # Sans aucun cours pendant 10 jours, le suivi est abandonne.
+    etat["suivis"] = [x for x in etat["suivis"] if "prix" in x or maintenant - x["ts"] < 10 * 86400][-1000:]
+    trouvees = []
+    for x in etat["suivis"]:
+        q = cours.get(x["s"])
+        if "gain" in x or not q or not q.get("c"):
+            continue
+        if "prix" not in x:
+            if q["t"] > x["ts"]:
+                x.update(prix=q["c"], t0=q["t"])
+            continue
+        if q["t"] <= x["t0"]:
+            continue
+        gain = round((q["c"] / x["prix"] - 1) * 100, 2)
+        jours = config.get("duree_max_jours", 7)
+        if gain <= -x["perte"]:
+            trouvees.append((x, gain, "Seuil de perte atteint"))
+        elif gain >= x["objectif"]:
+            trouvees.append((x, gain, "Objectif atteint"))
+        elif q["t"] > x.get("alerte_contraire", float("inf")):
+            trouvees.append((x, gain, "Nouvelle défavorable"))
+        elif q["t"] - x["t0"] >= jours * 86400:
+            trouvees.append((x, gain, f"{jours} jours écoulés"))
+    return trouvees
+
+
+# ---------- Positions de l'utilisateur : listes a cocher dans Discord ----------
+
+SENS = {"hausse": "à la hausse", "baisse": "à la baisse (dérivé)"}
+
+
+def chiffrer(texte, cle, inverse=False):
+    """Le depot GitHub est public : les positions y sont enregistrees chiffrees (AES, cle = jeton du bot)."""
+    resultat = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-a", "-A", "-pass", "env:CLE_PRIVEE"]
+                              + (["-d"] if inverse else ["-salt"]), input=texte.encode(), capture_output=True,
+                              env={**os.environ, "CLE_PRIVEE": cle}, check=True)
+    return resultat.stdout.decode()
+
+
+def lire_prive(etat, jeton):
+    vide = {"listes": {}, "positions": []}
+    try:
+        prive = json.loads(chiffrer(etat["prive"], jeton, inverse=True)) if etat.get("prive") else vide
+        return prive if prive.keys() >= vide.keys() else vide
+    except (subprocess.CalledProcessError, ValueError, OSError):
+        print("Suivi des positions remis à zéro (jeton du bot changé ?)")
+        return vide
+
+
+def appel_bot(methode, chemin, jeton):
+    for _ in range(6):
+        requete = urllib.request.Request(API_DISCORD + chemin, method=methode, data=b"" if methode == "PUT" else None, headers={
+            "Authorization": f"Bot {jeton}", "User-Agent": "DiscordBot (https://github.com, 1.0)"})
+        try:
+            with urllib.request.urlopen(requete, timeout=20) as reponse:
+                corps = reponse.read()
+            return json.loads(corps) if corps else {}
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise ErreurSource(f"code {e.code}") from None
+            try:
+                attente = float(json.loads(e.read()).get("retry_after", 1))
+            except (ValueError, AttributeError):
+                attente = 1
+            time.sleep(min(attente, 20) + 0.1)
+        except (OSError, ValueError) as e:
+            raise ErreurSource(type(e).__name__) from None
+    raise ErreurSource("Discord trop sollicité")
+
+
+def pastille_liste(i):
+    return chr(0x1F1E6 + i)  # lettres A, B, C... en emoji
+
+
+def publier_liste(sens, config, adresse, jeton):
+    entreprises = config["entreprises"][:20]  # Discord : 20 reactions differentes par message
+    lignes = "\n".join(f"{pastille_liste(i)}  {e['nom']} ({e['symbole']})" for i, e in enumerate(entreprises))
+    message = envoyer(adresse, {"embeds": [{
+        "title": "👜 Mes actions achetées" if sens == "hausse" else "📉 Mes paris à la baisse (dérivés)",
+        "color": VERT if sens == "hausse" else ROUGE,
+        "description": "Tu viens d'entrer ? Clique sur la lettre sous ce message. Tu es sorti ? Reclique pour décocher.\n\n" + lignes,
+        "footer": {"text": "Lu toutes les 10 minutes environ. Astuce : épingle ce message."}}]})
+    if not message:
+        raise ErreurSource("liste non envoyée")
+    serveur = appel_bot("GET", f"/channels/{message['channel_id']}", jeton).get("guild_id", "@me")
+    return {"salon": message["channel_id"], "id": message["id"], "symboles": [e["symbole"] for e in entreprises],
+            "lien": f"https://discord.com/channels/{serveur}/{message['channel_id']}/{message['id']}"}
+
+
+def lire_coches(prive, config, adresses, jeton):
+    """Renvoie {(symbole, sens, id de liste): coche ?}. Cree les listes et leurs lettres si besoin."""
+    coches = {}
+    for sens in SENS:
+        liste = prive["listes"].get(sens)
+        message = None
+        if liste and liste["symboles"] == [e["symbole"] for e in config["entreprises"][:20]]:
+            try:
+                message = appel_bot("GET", f"/channels/{liste['salon']}/messages/{liste['id']}", jeton)
+            except ErreurSource as e:
+                if str(e) != "code 404":  # 404 : liste supprimee, on la refait
+                    raise
+        if message is None:
+            liste = prive["listes"][sens] = publier_liste(sens, config, adresses[sens], jeton)
+            message = {}
+        reactions = {x["emoji"]["name"]: x for x in message.get("reactions", [])}
+        for i, s in enumerate(liste["symboles"]):
+            x = reactions.get(pastille_liste(i), {})
+            coches[s, sens, liste["id"]] = x.get("count", 0) - bool(x.get("me")) > 0
+            if not x.get("me"):
+                appel_bot("PUT", f"/channels/{liste['salon']}/messages/{liste['id']}/reactions/"
+                          f"{urllib.parse.quote(pastille_liste(i))}/@me", jeton)
+                time.sleep(float(os.environ.get("PAUSE_BOT", "0.3")))
+    return coches
+
+
+def gain_position(x, q):
+    return round((q["c"] / x["prix"] - 1) * 100 * (1 if x["sens"] == "hausse" else -1), 2)
+
+
+def suivre_positions(prive, coches, cours, maintenant):
+    """Compare les coches aux positions et renvoie [(position, evenement)]."""
+    evenements = []
+    for (s, sens, liste), coche in coches.items():
+        x = next((p for p in prive["positions"] if p["s"] == s and p["sens"] == sens), None)
+        if coche and not x:
+            x = {"s": s, "sens": sens, "ts": int(maintenant), "liste": liste, "dernier": 0, "vus": []}
+            q = cours.get(s)
+            if q and q.get("c") and maintenant - q["t"] <= 1800:
+                x.update(prix=q["c"], t0=q["t"])
+            evenements.append((x, "entree"))
+        elif coche:
+            x["liste"] = liste
+        elif x and x["liste"] == liste:
+            evenements.append((x, "fin"))
+    finies = [id(x) for x, e in evenements if e == "fin"]
+    for x in prive["positions"]:
+        q = cours.get(x["s"])
+        if id(x) in finies or not q or not q.get("c"):
+            continue
+        if "prix" not in x:
+            if q["t"] > x["ts"]:
+                x.update(prix=q["c"], t0=q["t"])
+                evenements.append((x, "depart"))
+            continue
+        gain = gain_position(x, q)
+        if q["t"] <= x["t0"]:
+            continue
+        if gain <= -x["perte"] and "perte" not in x["vus"]:
+            evenements.append((x, "perte"))
+        elif gain >= x["objectif"] and "objectif" not in x["vus"]:
+            evenements.append((x, "objectif"))
+        elif abs(gain - x["dernier"]) >= max(1, x["perte"] / 2):
+            evenements.append((x, "mouvement"))
+    return evenements
+
+
+def bloc_position(x, evenement, nom, cours, config, niveaux):
+    s, q = x["s"], cours.get(x["s"])
+    if "perte" not in x:
+        x["perte"], x["objectif"] = regles_sortie(niveaux.get(s), q, config)
+    gain = gain_position(x, q) if "prix" in x and q and q.get("c") else None
+    mesure = f"{gain:+.2f} %".replace(".", ",") if gain is not None else ""
+    bornes = f"objectif +{x['objectif']:g} %, seuil de perte -{x['perte']:g} %".replace(".", ",")
+    titres = {"entree": "✅ Position enregistrée", "depart": "🔔 Prix de départ relevé", "fin": "🏁 Suivi terminé",
+              "perte": f"🛑 Seuil de perte atteint : {mesure}", "objectif": f"🎯 Objectif atteint : {mesure}",
+              "mouvement": f"{'▲ Ça va dans ton sens' if gain is not None and gain > x['dernier'] else '▼ Ça va contre toi'} : {mesure} depuis ton entrée"}
+    textes = {"entree": f"Règles de suivi : {bornes}." + ("" if gain is not None else
+                        "\nNew York est fermée : le prix de départ sera relevé à l'ouverture."),
+              "depart": f"Règles de suivi : {bornes}.", "fin": "Tu as décoché cette action.",
+              "perte": "La limite fixée à ton entrée est franchie.", "objectif": "L'objectif fixé à ton entrée est franchi.",
+              "mouvement": f"Règles de suivi : {bornes}."}
+    texte = textes[evenement]
+    if x["sens"] == "baisse":
+        texte += ("\n⚠️ Les pourcentages sont ceux de l'action, comptés dans le sens de la baisse. "
+                  "Avec le levier, ton dérivé bouge beaucoup plus et peut tout perdre.")
+    champs = []
+    if gain is not None:
+        champs = [{"name": "Départ", "value": f"{nombre2(x['prix'])} $", "inline": True},
+                  {"name": "Maintenant", "value": f"{nombre2(q['c'])} $", "inline": True},
+                  {"name": "Dans ton sens", "value": f"**{mesure}**", "inline": True}]
+    bloc = {"author": {"name": f"TA POSITION · {nom} ({s}) {SENS[x['sens']]}"}, "title": titres[evenement], "description": texte,
+            "color": BLEU if not gain else VERT if gain > 0 else ROUGE, "fields": champs,
+            "footer": {"text": "Prix relevés par le programme, pas ton vrai prix d'achat. Pas un conseil."}}
+    if evenement in ("entree", "depart", "fin"):
+        return bloc, None
+    return finir_bloc(bloc, image_actions([s], {}, cours, config, niveaux), [s], {}, cours, config, niveaux)
+
+
+def memoriser_position(prive, x, evenement, cours):
+    if evenement == "entree":
+        prive["positions"].append(x)
+    elif evenement == "fin":
+        prive["positions"].remove(x)
+    if evenement in ("perte", "objectif"):
+        x["vus"].append(evenement)
+    if "prix" in x and cours.get(x["s"]):
+        x["dernier"] = gain_position(x, cours[x["s"]])
+
+
+def ajouter_positions(resultat, symboles, effets, prive):
+    """Sur une alerte : signale les actions detenues et donne le lien des listes a cocher."""
+    bloc, image = resultat
+    tenues = [x for x in prive["positions"] if x["s"] in symboles]
+    if tenues:
+        bloc["fields"].insert(0, {"name": "👜 Tu as une position", "inline": False,
+                                  "value": "\n".join(f"**{x['s']}** {SENS[x['sens']]}" for x in tenues)})
+    lignes = []
+    if "baisse" in effets:
+        lignes.append("📉 Sur Trade Republic, parier à la baisse passe par un **produit dérivé** : tu peux perdre toute ta mise.")
+    for sens, nom in (("hausse", "Achat"), ("baisse", "Pari à la baisse")):
+        if sens in effets and prive["listes"].get(sens):
+            lignes.append(f"{nom} : [coche l'action dans ta liste]({prive['listes'][sens]['lien']})")
+    if lignes:
+        bloc["fields"].append({"name": "Si tu entres", "value": "\n".join(lignes), "inline": False})
+    return bloc, image
+
+
+def bloc_contraire(x, alerte, nom, cours, config, niveaux):
+    """Une nouvelle va contre une position cochee."""
+    s, q, a = x["s"], cours.get(x["s"]), alerte["article"]
+    champs = [{"name": "💡 Pourquoi", "value": alerte["raison"], "inline": False},
+              {"name": "🔥 Importance", "value": jauge(alerte["note"]), "inline": True}]
+    if "prix" in x and q and q.get("c"):
+        champs.append({"name": "Depuis ton entrée", "value": f"**{gain_position(x, q):+.2f} %**".replace(".", ","), "inline": True})
+    bloc = {"author": {"name": f"⚠️ CONTRE TA POSITION · {nom} ({s}) {SENS[x['sens']]}"}, "title": alerte["titre_fr"][:256],
+            "description": f"D'après l'IA, cette nouvelle joue plutôt **à la {alerte['effets'][s]}**. "
+                           "La tendance peut s'inverser : lis l'article et décide si tu gardes ta position.",
+            "color": JAUNE, "fields": champs, "footer": {"text": f"{a['source']} · Avis d'une IA, pas un conseil de vente"}}
+    if a["lien"].startswith(("http://", "https://")):
+        bloc["url"] = a["lien"]
+    detail = {"effets": {s: alerte["effets"][s]}}
+    return finir_bloc(bloc, image_actions([s], detail, cours, config, niveaux), [s], detail, cours, config, niveaux)
+
+
+def nombre2(x):
+    return f"{x:.2f}".replace(".", ",")
 
 
 def suivre_avis(etat, cours, marche, maintenant):
@@ -626,6 +902,10 @@ def bilan_hebdo(etat, maintenant):
     fortes = [a for a in tous if a["note"] >= 9]
     if taux(fortes, "j1")[0]:
         champs.append({"name": "Seulement les alertes notées 9 ou 10", "value": ligne_taux("Après 1 jour", fortes, "j1"), "inline": False})
+    gains = [x["gain"] for x in etat.get("suivis", []) if "gain" in x]
+    if gains:
+        champs.append({"name": f"Suivis fictifs terminés : {len(gains)}", "inline": False, "value":
+                       f"**{100 * sum(g > 0 for g in gains) / len(gains):.0f} %** gagnants, {nombre(sum(gains) / len(gains), True)} % en moyenne"})
     mesures = sorted((a for a in semaine if a.get("j1") is not None), key=lambda a: a["j1"])
     if mesures:
         choix = [("✅ Meilleur", mesures[-1])] + ([("❌ Pire", mesures[0])] if len(mesures) > 1 else [])
@@ -678,7 +958,7 @@ def envoyer(webhook, contenu, fichiers=()):
                 raise ValueError
             print(f"Message reçu par Discord dans le salon numéro {message['channel_id']}.")
             time.sleep(0.5)
-            return True
+            return message
         except ValueError:
             print("L'adresse répond, mais ce n'est pas un webhook Discord.")
             return False
@@ -703,6 +983,15 @@ def main():
     webhook = os.environ.get("DISCORD_WEBHOOK", "").strip()
     cle = os.environ.get("FINNHUB_KEY", "").strip()
     cle_ia = os.environ.get("GEMINI_KEY", "").strip()
+    vente = os.environ.get("DISCORD_WEBHOOK_VENTE", "").strip()
+    if vente and not vente.startswith(("https://", "http://127.0.0.1")):
+        sys.exit("DISCORD_WEBHOOK_VENTE n'est pas une adresse web : elle doit commencer par https://discord.com/api/webhooks/")
+    salon_vente = vente or webhook
+    suivi = os.environ.get("DISCORD_WEBHOOK_SUIVI", "").strip()
+    if suivi and not suivi.startswith(("https://", "http://127.0.0.1")):
+        sys.exit("DISCORD_WEBHOOK_SUIVI n'est pas une adresse web : elle doit commencer par https://discord.com/api/webhooks/")
+    salon_suivi = suivi or salon_vente
+    jeton = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
     cle_12 = os.environ.get("TWELVE_KEY", "").strip()
     manuel = os.environ.get("MANUEL") == "true"
     if webhook and not webhook.startswith(("https://", "http://127.0.0.1")):
@@ -722,6 +1011,9 @@ def main():
     etat["jugees"] = {i: t for i, t in etat.get("jugees", {}).items() if maintenant - t < 86400}
 
     etat.setdefault("avis", [])
+    etat.setdefault("suivis", [])
+    prive = lire_prive(etat, jeton) if jeton else {"listes": {}, "positions": []}
+    prive_avant = json.dumps(prive, sort_keys=True)
 
     articles, cours, ok, pannes, marche = [], {}, 0, [], None
 
@@ -775,6 +1067,23 @@ def main():
                           if al["force"] == 3 and id_article(al["article"]) not in etat["jugees"]] if etat["pannes_ia"] >= 3 else []
             bilan_ia = f"⚠️ IA sans réponse ({e})"
     print(bilan_ia)
+    # Listes a cocher : lues avant les alertes, pour savoir quelles actions sont detenues
+    bilan_positions, positions = "Absent (secret DISCORD_BOT_TOKEN)", []
+    if jeton:
+        try:
+            positions = suivre_positions(prive, lire_coches(prive, config, {"hausse": webhook, "baisse": salon_vente}, jeton), cours, maintenant)
+            bilan_positions = "Connecté"
+        except ErreurSource as e:
+            aide = {"code 401": "jeton du bot invalide", "code 403": "le bot n'a pas accès au salon"}.get(str(e), str(e))
+            bilan_positions = f"⚠️ Listes illisibles ({aide})"
+            print(bilan_positions)
+
+    def salons(al):
+        """Favorable ou incertain : salon principal. Defavorable : salon vente. Les deux : dans chacun."""
+        sens = set((al.get("effets") or {}).values())
+        choix = ([webhook] if sens != {"baisse"} else []) + ([salon_vente] if "baisse" in sens else [])
+        return list(dict.fromkeys(choix))
+
     a_envoyer, provisoires = [], list(etat["envoyees"])
     for al in candidates:
         if deja_vu(al, provisoires, maintenant):
@@ -782,7 +1091,15 @@ def main():
         trace = {"id": identifiant(al), "cible": al["cible"], "categorie": al["categorie"], "force": al["force"],
                  "ts": int(maintenant), "mots": mots(al["article"]["titre"]), "titre": al["article"]["titre"][:200]}
         provisoires.append(trace)
-        a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv), lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant))))
+        for x in prive["positions"]:
+            effet = (al.get("effets") or {}).get(x["s"])
+            if effet in SENS and effet != x["sens"] and not any(x is y and e == "fin" for y, e in positions):
+                nom = next(e["nom"] for e in config["entreprises"] if e["symbole"] == x["s"])
+                a_envoyer.append(([x["s"]], lambda niv, x=x, al=al, nom=nom: bloc_contraire(x, al, nom, cours, config, niv),
+                                  lambda: None, [salon_suivi]))
+        a_envoyer.append((al["concernes"], lambda niv, al=al: ajouter_positions(bloc_actu(al, cours, config, niv), al["concernes"],
+                                                                                     set((al.get("effets") or {}).values()), prive), lambda t=trace, al=al: (etat["envoyees"].append(t), noter_avis(etat, al, maintenant),
+                                                  ouvrir_suivis(etat, al, cours, niveaux, config, maintenant)), salons(al)))
 
     # Fortes variations de cours, meme sans actualite reperee
     noms = {e["symbole"]: e["nom"] for e in config["entreprises"]}
@@ -803,15 +1120,24 @@ def main():
         texte = ""
         if recents:
             texte = "**Dernières actualités** (cause non confirmée)\n" + "\n".join(f"• {a['titre'][:200]}" for a in recents)
-        a_envoyer.append(([s], lambda niv, s=s, texte=texte: bloc_variation(s, noms[s], texte, cours, config, niv),
-                          lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}})))
+        a_envoyer.append(([s], lambda niv, s=s, texte=texte, sens=sens: ajouter_positions(
+                              bloc_variation(s, noms[s], texte, cours, config, niv), [s], {sens}, prive),
+                          lambda s=s, r=repere, n=niveau: etat["cours"].update({s: {"repere": r, "niveau": n}}),
+                          [webhook if sens == "hausse" else salon_vente]))
+
+    for x, evenement in positions:
+        a_envoyer.append(([x["s"]], lambda niv, x=x, e=evenement: bloc_position(x, e, noms[x["s"]], cours, config, niv),
+                          lambda x=x, e=evenement: memoriser_position(prive, x, e, cours), [salon_suivi]))
+    # Achats fictifs : silencieux, ils ne servent qu'au bilan de la semaine
+    for x, gain, raison in sorties(etat, cours, config, maintenant):
+        x.update(gain=gain, raison=raison, fin=int(maintenant))
 
     # Supports et resistances, seulement pour les actions des alertes, une fois par jour et par action
     jour_ny = f"{datetime.now(ZoneInfo('America/New_York')):%Y-%m-%d}"
-    niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n}
+    niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n and "atr" in n}
     bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
     if cle_12:
-        voulus = list(dict.fromkeys(s for symboles, _, _ in a_envoyer for s in symboles))
+        voulus = list(dict.fromkeys(s for symboles, *_ in a_envoyer for s in symboles))
         if manuel or premiere_fois:
             voulus.append(config["entreprises"][0]["symbole"])
         bilan_niveaux = "Supports et résistances : OK"
@@ -825,7 +1151,7 @@ def main():
     echec = False
     if premiere_fois or manuel:
         essai = config["entreprises"][0]["symbole"]
-        souci = bool(pannes) or "⚠️" in bilan_ia + bilan_niveaux
+        souci = bool(pannes) or "⚠️" in bilan_ia + bilan_niveaux + bilan_positions
         champs = [{"name": "📰 Articles lus", "value": f"**{len(articles)}**", "inline": True},
                   {"name": "💵 Cours reçus", "value": f"**{len(cours)}**", "inline": True},
                   {"name": "🔔 Alertes à envoyer", "value": f"**{len(a_envoyer)}**", "inline": True},
@@ -834,6 +1160,11 @@ def main():
         if cle_ia:
             champs.append({"name": "🎯 Réussite de l'IA", "inline": False, "value":
                            f"{len(etat['avis'])} avis suivis\n" + ligne_taux("Après 1 jour", etat["avis"], "j1")})
+        champs.append({"name": "📢 Salons", "inline": False, "value":
+                       "📈 Hausse : ce salon\n📉 Baisse : " + ("connecté" if vente else "absent (secret DISCORD_WEBHOOK_VENTE)")
+                       + "\n👜 Suivi : " + ("connecté" if suivi else "absent (secret DISCORD_WEBHOOK_SUIVI)")})
+        champs.append({"name": "👜 Mes actions", "inline": False, "value": bilan_positions + (
+            f", {len(prive['positions'])} position(s) suivie(s)" if bilan_positions == "Connecté" else "")})
         if pannes:
             champs.append({"name": "⚠️ Sources sans réponse", "value": ", ".join(pannes)[:1000], "inline": False})
         image = image_actions([essai], {}, cours, config, niveaux) if essai in niveaux else None
@@ -845,16 +1176,25 @@ def main():
             "title": "⚠️ Les alertes fonctionnent, avec un souci" if souci else "✅ Les alertes fonctionnent",
             "color": JAUNE if souci else VERT, "fields": champs}, image)])
 
-    # Lots de 2 blocs (Discord limite un message a 6000 caracteres) ; une alerte n'est memorisee que si Discord l'a acceptee.
-    for i in range(0, len(a_envoyer), 2):
+        for adresse, titre, texte in (
+                (vente, "📉 Salon baisse connecté", "Ici arriveront les nouvelles défavorables et les fortes baisses."),
+                (suivi, "👜 Salon suivi connecté", "Ici arriveront les nouvelles de tes positions cochées : mouvements, "
+                                                  "objectif, seuil de perte et actualités qui vont contre toi.")):
+            if adresse and not echec:
+                echec = not envoyer_blocs(adresse, [({"title": titre, "color": VERT, "fields": [], "description": texte}, None)])
+
+    # Un message par alerte ; elle n'est memorisee que si Discord l'a acceptee.
+    for _, creer, memoriser, destinations in a_envoyer:
         if echec:
             break
-        lot = a_envoyer[i:i + 2]
-        if envoyer_blocs(webhook, [creer(niveaux) for _, creer, _ in lot]):
-            for _, _, memoriser in lot:
-                memoriser()
-        else:
-            echec = True
+        bloc = creer(niveaux)
+        for i, adresse in enumerate(destinations):
+            if envoyer_blocs(adresse, [bloc]):
+                if i == 0:
+                    memoriser()
+            else:
+                echec = True
+                break
 
     # Bilan du week-end : le samedi a partir de 10 h, ou le dimanche si le samedi a ete manque
     paris = datetime.fromtimestamp(maintenant, ZoneInfo("Europe/Paris"))
@@ -866,11 +1206,13 @@ def main():
         else:
             echec = True
 
+    if jeton and json.dumps(prive, sort_keys=True) != prive_avant:
+        etat["prive"] = chiffrer(json.dumps(prive), jeton)
     if not (premiere_fois and echec):
         ETAT.write_text(json.dumps(etat, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
     print(f"{len(a_envoyer)} alerte(s) préparée(s).")
     if echec:
-        sys.exit("Envoi Discord impossible : vérifie le secret DISCORD_WEBHOOK.")
+        sys.exit("Envoi Discord impossible : vérifie les secrets DISCORD_WEBHOOK, DISCORD_WEBHOOK_VENTE et DISCORD_WEBHOOK_SUIVI.")
     if ok == 0:
         sys.exit("Aucune source n'a répondu.")
 
