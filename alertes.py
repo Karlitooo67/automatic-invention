@@ -512,6 +512,20 @@ def moment(q, maintenant):
     return f"à la clôture du {d.day} {mois[d.month - 1]}"
 
 
+def prochaine_ouverture(maintenant):
+    """Prochaine ouverture de New York (9 h 30 sur place), jours feries compris, ou None si le calendrier manque."""
+    try:
+        from vitrine import bourse_ouverte
+    except Exception:
+        return None
+    ici = datetime.fromtimestamp(maintenant, ZoneInfo("America/New_York"))
+    for n in range(10):
+        jour = ici.replace(hour=9, minute=30, second=0, microsecond=0) + timedelta(days=n)
+        if jour > ici and bourse_ouverte(jour.date()):
+            return int(jour.timestamp())
+    return None
+
+
 def reperes(niveaux, cours):
     """Resistance et support les plus proches, pour le dessin."""
     prix = cours["c"]
@@ -537,6 +551,26 @@ def image_actions(symboles, alerte, cours, config, niveaux, position=None):
 def jauge(note):
     pleins = max(0, min(10, round(note)))
     return "▰" * pleins + "▱" * (10 - pleins) + f"  **{note:g}/10**"
+
+
+def barre_position(gain, perte, objectif):
+    """Le point bleu reste a l'entree ; les carres se remplissent vers le TP (vert) ou vers le SL (rouge)."""
+    part = gain / (objectif if gain > 0 else perte)  # de -1 (SL) a 1 (TP)
+    gauche, droite = 3, 6
+
+    def pleins(total):
+        if abs(part) >= 1:
+            return total  # tout rempli seulement quand le niveau est vraiment atteint
+        return min(total - 1, max(1 if abs(part) >= 0.05 else 0, round(abs(part) * total)))
+    g, d = (0, pleins(droite)) if part > 0 else (pleins(gauche), 0)
+    barre = "🛑" + "⬛" * (gauche - g) + "🟥" * g + "🔵" + "🟩" * d + "⬛" * (droite - d) + "🎯"
+    if abs(part) >= 1:
+        texte = "Objectif (TP) atteint" if part > 0 else "Seuil de perte (SL) atteint"
+    elif round(abs(part) * 100) == 0:
+        texte = "Au niveau de ton entrée"
+    else:
+        texte = f"{min(99, round(abs(part) * 100))} % du chemin vers " + ("ton objectif (TP)" if part > 0 else "ton seuil de perte (SL)")
+    return f"{barre}\n**{texte}** · 🔵 = ton entrée"
 
 
 def couleur_effet(effets):
@@ -1066,12 +1100,15 @@ def bloc_position(x, evenement, nom, cours, config, niveaux, maintenant):
                   {"name": "Dans ton sens", "value": f"**{mesure}**", "inline": True}]
     if evenement == "entree":
         if gain is not None:
-            cases = ["▱"] * 13
-            cases[max(0, min(12, round((gain + x["perte"]) / (x["perte"] + x["objectif"]) * 12)))] = "🔵"
-            suivi = f"🛑 {''.join(cases)} 🎯"
+            suivi = barre_position(gain, x["perte"], x["objectif"])
             if "haut" in x:
                 suivi += f"\nMeilleur moment : {x['haut']:+.2f} %   Pire moment : {x['bas']:+.2f} %".replace(".", ",")
-            suivi += f"\n🔄 Mis à jour <t:{int(maintenant)}:R>, cours {q.get('moment', '')}"
+            if "clôture" in q.get("moment", ""):
+                suivi += f"\n🌙 Bourse de New York fermée : cours {q['moment']}"
+                reprise = prochaine_ouverture(maintenant)
+                suivi += f"\n⏰ Reprise <t:{reprise}:F>" if reprise else ""
+            else:
+                suivi += f"\n🔄 Mis à jour <t:{int(maintenant)}:R>"
             champs.append({"name": "📍 Où en est ta position", "value": suivi, "inline": False})
         champs.append({"name": "Tu sors ?", "value": f"Clique sur {SORTIE} sous ce message.", "inline": False})
     bloc = {"author": {"name": f"{'⚠️ DÉRIVÉ, RISQUE ÉLEVÉ · ' if x['sens'] == 'baisse' else ''}{nom} ({s}) {SENS[x['sens']]}"
@@ -1271,7 +1308,10 @@ def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, sa
 def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
     """Modifie la carte « Je suis rentre » sur place : Discord n'envoie pas de notification pour ca."""
     q = cours.get(x["s"])
-    if not x.get("carte") or "prix" not in x or not q or not q.get("c") or q["t"] <= x.get("maj", 0):
+    if not x.get("carte") or "prix" not in x or not q or not q.get("c") or q["t"] < x.get("maj", 0):
+        return
+    fermee = "clôture" in q.get("moment", "")  # une derniere mise a jour quand la Bourse ferme
+    if q["t"] == x.get("maj") and (not fermee or x.get("close") == q["t"]):
         return
     gain = gain_position(x, q)
     x["haut"], x["bas"] = max(x.get("haut", 0), gain), min(x.get("bas", 0), gain)
@@ -1279,6 +1319,8 @@ def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
     adresse = (adresse_salon(salon) if salon == x.get("salon") or salon_suivi.startswith(API_DISCORD + "/channels/") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
     if envoyer_blocs(adresse, [bloc_position(x, "entree", nom, cours, config, niveaux, maintenant)], "PATCH"):
         x["maj"] = q["t"]
+        if fermee:
+            x["close"] = q["t"]
 
 
 def exemples_alertes(symbole, nom, maintenant):
