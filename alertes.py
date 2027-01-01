@@ -553,17 +553,20 @@ def jauge(note):
     return "▰" * pleins + "▱" * (10 - pleins) + f"  **{note:g}/10**"
 
 
+DESSIN = 2  # a augmenter quand la carte change d'aspect : toutes les cartes sont alors refaites, meme Bourse fermee
+
+
 def barre_position(gain, perte, objectif):
-    """Le point bleu reste a l'entree ; les carres se remplissent vers le TP (vert) ou vers le SL (rouge)."""
+    """Le point bleu reste a l'entree ; les carres se remplissent vers le TP (a droite) ou vers le SL (a gauche)."""
     part = gain / (objectif if gain > 0 else perte)  # de -1 (SL) a 1 (TP)
-    gauche, droite = 3, 6
+    gauche, droite = 4, 8
 
     def pleins(total):
         if abs(part) >= 1:
             return total  # tout rempli seulement quand le niveau est vraiment atteint
         return min(total - 1, max(1 if abs(part) >= 0.05 else 0, round(abs(part) * total)))
     g, d = (0, pleins(droite)) if part > 0 else (pleins(gauche), 0)
-    barre = "🛑" + "⬛" * (gauche - g) + "🟥" * g + "🔵" + "🟩" * d + "⬛" * (droite - d) + "🎯"
+    barre = "🛑 " + "▱" * (gauche - g) + "▰" * g + "🔵" + "▰" * d + "▱" * (droite - d) + " 🎯"
     if abs(part) >= 1:
         texte = "Objectif (TP) atteint" if part > 0 else "Seuil de perte (SL) atteint"
     elif round(abs(part) * 100) == 0:
@@ -1305,20 +1308,29 @@ def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, sa
         x["dernier"] = gain_position(x, cours[x["s"]])
 
 
+def carte_a_refaire(x, q):
+    """Nouveau cours, nouvel aspect de la carte, ou derniere mise a jour quand la Bourse ferme."""
+    if not x.get("carte") or "prix" not in x or not q or not q.get("c") or q["t"] < x.get("maj", 0):
+        return False
+    return q["t"] > x.get("maj", 0) or x.get("dessin") != DESSIN or "clôture" in q.get("moment", "") and x.get("close") != q["t"]
+
+
 def actualiser_carte(x, nom, cours, config, niveaux, salon_suivi, maintenant):
     """Modifie la carte « Je suis rentre » sur place : Discord n'envoie pas de notification pour ca."""
     q = cours.get(x["s"])
-    if not x.get("carte") or "prix" not in x or not q or not q.get("c") or q["t"] < x.get("maj", 0):
+    if not carte_a_refaire(x, q):
         return
-    fermee = "clôture" in q.get("moment", "")  # une derniere mise a jour quand la Bourse ferme
-    if q["t"] == x.get("maj") and (not fermee or x.get("close") == q["t"]):
+    if x["s"] not in niveaux and q["t"] == x.get("maj") and x.get("attente", 0) < 6:
+        x["attente"] = x.get("attente", 0) + 1  # pas de nouveau cours : on attend l'historique plutot que de perdre le graphique
         return
+    fermee = "clôture" in q.get("moment", "")
     gain = gain_position(x, q)
     x["haut"], x["bas"] = max(x.get("haut", 0), gain), min(x.get("bas", 0), gain)
     salon, message = x["carte"]
     adresse = (adresse_salon(salon) if salon == x.get("salon") or salon_suivi.startswith(API_DISCORD + "/channels/") else salon_suivi.split("?")[0] + "/messages") + f"/{message}"
     if envoyer_blocs(adresse, [bloc_position(x, "entree", nom, cours, config, niveaux, maintenant)], "PATCH"):
-        x["maj"] = q["t"]
+        x["maj"], x["dessin"] = q["t"], DESSIN
+        x.pop("attente", None)
         if fermee:
             x["close"] = q["t"]
 
@@ -1725,7 +1737,7 @@ def main():
     niveaux = etat["niveaux"] = {s: n for s, n in etat.get("niveaux", {}).items() if n["jour"] == jour_ny and "courbe" in n and "atr" in n}
     bilan_niveaux = "Supports et résistances : désactivés (secret TWELVE_KEY absent)"
     if cle_12:
-        voulus = list(dict.fromkeys([x["s"] for x, _ in positions] + [x["s"] for x in prive["positions"] if cours.get(x["s"], {}).get("t", 0) > x.get("maj", 0)] + [s for symboles, *_ in a_envoyer for s in symboles]))
+        voulus = list(dict.fromkeys([x["s"] for x, _ in positions] + [x["s"] for x in prive["positions"] if carte_a_refaire(x, cours.get(x["s"]))] + [s for symboles, *_ in a_envoyer for s in symboles]))
         if manuel or premiere_fois:
             voulus.append(config["entreprises"][0]["symbole"])
         bilan_niveaux = "Supports et résistances : OK"
