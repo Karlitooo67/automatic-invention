@@ -536,23 +536,6 @@
  "envoyees": [
   {
    "categorie": "Actualité de l'entreprise",
-   "cible": "PLTR",
-   "force": 2,
-   "id": "33c55f1cab5ce961",
-   "mots": [
-    "20",
-    "closes",
-    "high",
-    "palantir",
-    "record",
-    "up",
-    "year"
-   ],
-   "titre": "Palantir stock closes at a record high, up 20% this year",
-   "ts": 1798733890
-  },
-  {
-   "categorie": "Actualité de l'entreprise",
    "cible": "TSLA",
    "force": 2,
    "id": "a3cb107ee217909d",
@@ -954,7 +937,6 @@
   "83e6ce3d11383299": 1798827359,
   "87bffd1ba95efa40": 1798884651,
   "8f96c9eb68558781": 1798906543,
-  "91728d0a0e4253c8": 1798820438,
   "930fa9813571c496": 1798881634,
   "9d17b579dc423a31": 1798892139,
   "9d2ca66b97d11b0d": 1798849236,
