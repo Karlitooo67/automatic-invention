@@ -985,7 +985,7 @@ def gain_position(x, q):
     return round((q["c"] / x["prix"] - 1) * 100 * (1 if x["sens"] == "hausse" else -1), 2)
 
 
-def suivre_positions(prive, sources, cours, proprio, jeton, maintenant):
+def suivre_positions(prive, sources, cours, proprio, jeton, maintenant, doublons=None):
     """Compare les clics de chaque personne a ses positions et renvoie [(position, evenement)]."""
     # Avant les espaces prives, tout appartenait au proprietaire du serveur.
     for x in prive["positions"]:
@@ -1009,6 +1009,9 @@ def suivre_positions(prive, sources, cours, proprio, jeton, maintenant):
             s, sens = source["s"], source["sens"]
             if any((p["s"], p["sens"], p["u"]) == (s, sens, u)
                    for p in prive["positions"] + [x for x, e in evenements if e == "entree"]):
+                deja = next((p for p in prive["positions"] if (p["s"], p["sens"], p["u"]) == (s, sens, u)), None)
+                if doublons is not None and deja and not any(deja is d for d in doublons):
+                    doublons.append(deja)
                 continue  # deja suivie
             x = {"s": s, "sens": sens, "u": u, "ts": int(maintenant), "source": cle, "h": source.get("h", "court"), "titre": source["titre"], "dernier": 0, "vus": []}
             q = cours.get(s)
@@ -1255,11 +1258,11 @@ def sommaire(prive, x, salon_suivi, proprio):
     return adresse_salon(suivi) if suivi else None
 
 
-def envoyer_position(prive, x, bloc, salon_suivi, proprio):
+def envoyer_position(prive, x, bloc, salon_suivi, proprio, silence=False):
     """Dans le salon de la position, sinon dans le « mon suivi » de la personne."""
-    message = envoyer_blocs(adresse_salon(x["salon"]), [bloc]) if x.get("salon") else False
+    message = envoyer_blocs(adresse_salon(x["salon"]), [bloc], silence=silence) if x.get("salon") else False
     secours = sommaire(prive, x, salon_suivi, proprio)
-    return message or (envoyer_blocs(secours, [bloc]) if secours else False)
+    return message or (envoyer_blocs(secours, [bloc], silence=silence) if secours else False)
 
 
 def traiter_position(prive, x, evenement, nom, cours, config, niveaux, infos, salon_suivi, jeton, maintenant):
@@ -1349,12 +1352,36 @@ def exemples_alertes(symbole, nom, maintenant):
 
 def choix_alerte(options, noms):
     """options : [(symbole, sens)]. Renvoie ({emoji: option}, champ a afficher)."""
-    options = options[:10]
-    choix = {COCHE: options[0]} if len(options) == 1 else dict(zip(CHIFFRES, options))
+    options, rang = options[:10], list(noms)
+    # Chaque action garde toujours le meme emoji, celui de la liste a cocher (20 reactions au plus par message)
+    lettres = [rang.index(s) for s, _ in options]
+    if max(lettres) < 26 and len(set(lettres)) == len(lettres):
+        choix = {pastille_liste(i): o for i, o in zip(lettres, options)}
+    else:
+        choix = dict(zip(CHIFFRES, options))
     lignes = [f"{emoji}  {noms[s]}" + (" (dérivé, à la baisse)" if sens == "baisse" else "") for emoji, (s, sens) in choix.items()]
     if any(sens == "baisse" for _, sens in options):
         lignes.append("⚠️ Sur Trade Republic, parier à la baisse passe par un **produit dérivé** : tu peux perdre toute ta mise.")
-    return choix, {"name": "👉 Tu es rentré ? Clique sur l'emoji sous ce message", "value": "\n".join(lignes)[:1024], "inline": False}
+    return choix, {"name": "👉 Tu es rentré ? Clique sur l'emoji sous ce message", "value": "\n".join(lignes + ["Déjà dedans ? Ne clique pas : ton suivi continue."])[:1024], "inline": False}
+
+
+def bloc_meme_sens(x, alerte, nom, cours):
+    """Une nouvelle alerte va dans le sens d'une position deja cochee."""
+    q, a = cours.get(x["s"]), alerte["article"]
+    champs = [{"name": "💡 Pourquoi", "value": alerte["raison"], "inline": False}] if alerte.get("raison") else []
+    if "prix" in x and q and q.get("c"):
+        champs.append({"name": "Depuis ton entrée", "value": f"**{gain_position(x, q):+.2f} %**".replace(".", ","), "inline": True})
+    bloc = {"author": {"name": f"✅ TU ES DÉJÀ DEDANS · {nom} ({x['s']}) {SENS[x['sens']]}"}, "title": alerte["titre_fr"][:256],
+            "description": "D'après l'IA, cette nouvelle va plutôt dans le sens de ta position. Pas besoin de recliquer sous l'alerte.",
+            "color": BLEU, "fields": champs, "footer": {"text": f"{a['source']} · Avis d'une IA, pas un conseil d'achat"}}
+    if a["lien"].startswith(("http://", "https://")):
+        bloc["url"] = a["lien"]
+    return bloc, None
+
+
+def bloc_deja(x, nom):
+    return {"title": f"✅ Tu suis déjà {nom}", "color": BLEU, "fields": [], "description":
+            f"Ton nouveau clic n'a rien ajouté en double. Ta position du {quand(x['ts'])} continue, avec le même prix de départ."}, None
 
 
 def bloc_contraire(x, alerte, nom, cours, config, niveaux):
@@ -1454,8 +1481,8 @@ def bilan_hebdo(etat, maintenant):
             "description": f"**{verdict}**\nÀ pile ou face, on aurait environ 50 %. Frais et écart achat-vente non comptés."}
 
 
-def envoyer_blocs(webhook, blocs, methode="POST"):
-    """blocs : liste de (embed, png ou None)."""
+def envoyer_blocs(webhook, blocs, methode="POST", silence=False):
+    """blocs : liste de (embed, png ou None). silence : le message arrive sans notification."""
     embeds, fichiers = [], []
     for bloc, image in blocs:
         if image:
@@ -1463,7 +1490,7 @@ def envoyer_blocs(webhook, blocs, methode="POST"):
             bloc = {**bloc, "image": {"url": f"attachment://{nom}"}}
             fichiers.append((nom, image))
         embeds.append(bloc)
-    contenu = {"embeds": embeds}
+    contenu = {"embeds": embeds, **({"flags": 4096} if silence else {})}
     if methode == "PATCH":  # l'ancienne image est remplacee par la nouvelle
         contenu["attachments"] = [{"id": i, "filename": nom} for i, (nom, _) in enumerate(fichiers)]
     return envoyer(webhook, contenu, fichiers, methode)
@@ -1634,7 +1661,7 @@ def main():
             bilan_ia = f"⚠️ IA sans réponse ({e})"
     print(bilan_ia)
     # Listes a cocher : lues avant les alertes, pour savoir quelles actions sont detenues
-    bilan_positions, positions, contraires, infos, ancien = "Absent (secret DISCORD_BOT_TOKEN)", [], [], {"salons": {}}, None
+    bilan_positions, positions, contraires, doublons, infos, ancien = "Absent (secret DISCORD_BOT_TOKEN)", [], [], [], {"salons": {}}, None
     communs = {}
     if jeton:
         adresses = {"hausse": webhook, "baisse": salon_vente}
@@ -1645,7 +1672,7 @@ def main():
                 serveur = next(iter(infos["salons"].values()))["serveur"]
                 infos["proprio"] = appel_bot("GET", f"/guilds/{serveur}", jeton)["owner_id"]
                 sources, soucis_listes = lire_sources(prive, config, adresses, infos, jeton, maintenant)
-                positions = suivre_positions(prive, sources, cours, infos["proprio"], jeton, maintenant)
+                positions = suivre_positions(prive, sources, cours, infos["proprio"], jeton, maintenant, doublons)
                 soucis += soucis_listes
             if webhook in infos["salons"]:
                 voisin = infos["salons"][webhook]
@@ -1697,7 +1724,7 @@ def main():
         provisoires.append(trace)
         for x in prive["positions"]:
             effet = (al.get("effets") or {}).get(x["s"])
-            if effet in SENS and effet != x["sens"] and not any(x is y and e == "fin" for y, e in positions):
+            if effet in SENS and not any(x is y and e == "fin" for y, e in positions):
                 nom = next(e["nom"] for e in config["entreprises"] if e["symbole"] == x["s"])
                 contraires.append((x, al, nom))
         a_envoyer.append((al["concernes"], lambda niv, al=al: bloc_actu(al, cours, config, niv),
@@ -1810,6 +1837,10 @@ def main():
         for x, evenement in positions:
             traiter_position(prive, x, evenement, noms[x["s"]], cours, config, niveaux, infos, salon_suivi, jeton, maintenant)
 
+        for x in doublons:  # a reclique sur une action deja suivie
+            if any(x is y for y in prive["positions"]):
+                envoyer_position(prive, x, bloc_deja(x, noms[x["s"]]), salon_suivi, infos["proprio"], silence=True)
+
         nouvelles = [x for x, e in positions if e == "entree"]
         for x in prive["positions"]:
             if not any(x is y for y in nouvelles):
@@ -1842,7 +1873,10 @@ def main():
                     print(f"Emojis non posés ({e})")
     for x, al, nom in contraires:
         if not echec and x in prive["positions"]:
-            envoyer_position(prive, x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi, infos["proprio"])
+            if al["effets"][x["s"]] == x["sens"]:
+                envoyer_position(prive, x, bloc_meme_sens(x, al, nom, cours), salon_suivi, infos["proprio"], silence=True)
+            else:
+                envoyer_position(prive, x, bloc_contraire(x, al, nom, cours, config, niveaux), salon_suivi, infos["proprio"])
 
     # Agenda, tableau de bord, briefing, pronostics et journaux : jamais bloquants pour les alertes
     if gere_par_bot and not echec:
